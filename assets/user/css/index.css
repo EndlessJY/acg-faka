@@ -1726,3 +1726,5 @@ body.uc-body .layui-layer-page:has(.acg-secret) .layui-layer-title i {
     background: #fff !important;
     padding: 0 6px !important;
 }
+
+.item-card-cell.soldout-clickable,.item-card-cell.soldout-clickable:has(.soldout){cursor:pointer!important;}

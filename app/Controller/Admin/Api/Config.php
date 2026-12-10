@@ -38,6 +38,7 @@ class Config extends Manage
         'closed_message',
         'background_mobile_url',
         'closed',
+        'soldout_allow_detail',
         'username_len',
         'user_theme',
         'user_mobile_theme',
@@ -64,6 +65,7 @@ class Config extends Manage
 
     private const SETTING_BOOLEAN_FIELDS = [
         'closed',
+        'soldout_allow_detail',
         'registered_state',
         'registered_verification',
         'registered_phone_verification',

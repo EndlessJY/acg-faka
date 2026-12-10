@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /user/
+Disallow: /item/4
+Disallow: /item/7
+
+Sitemap: https://shop.embys.cc/sitemap.xml

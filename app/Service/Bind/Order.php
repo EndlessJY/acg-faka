@@ -1415,19 +1415,74 @@ class Order implements \App\Service\Order
     {
         if ($commodity->contact_type == 2 && $commodity->send_email == 1 && $order->owner == 0) {
             try {
-                $content = "您购买的卡密如下：" . $order->secret;
-                // 与订单页面保持一致：优先使用下单时的留言快照，老订单回退到商品留言。
-                $leaveMessage = \App\Model\Order::resolveLeaveMessage($order->leave_message, $commodity->leave_message);
-                if ($leaveMessage !== null) {
-                    $content .= "<br><br>发货留言：<br>" . nl2br(htmlspecialchars($leaveMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+                $rawSecret = trim((string)$order->secret);
+                $cleanCode = '';
+                if (preg_match('/(HKAI-[A-Za-z0-9_-]{4,64})/i', $rawSecret, $cm)) {
+                    $cleanCode = $cm[1];
+                } elseif (preg_match('/^[A-Za-z0-9_-]{6,64}$/', $rawSecret)) {
+                    $cleanCode = $rawSecret;
                 }
-                //邮件设置里的「发货邮件附加内容」（#1184），所有商品通用，附在最后
+                $isPriceDiff = ((string)($commodity->code ?? '') === 'PRICE_DIFF');
+                $actUrl = 'https://shop.embys.cc/activate' . ($cleanCode !== '' ? ('?code=' . rawurlencode($cleanCode) . '&email=' . rawurlencode((string)$order->contact)) : '');
+                $tgUrl = 'https://t.me/HKAIEmbyVIP_bot';
+                $guideUrl = 'https://embys.cc/zh/docs/';
+                $tradeNo = htmlspecialchars((string)($order->trade_no ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                $itemName = htmlspecialchars((string)($commodity->name ?? 'HKAIEmby 会员方案'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                $displaySecret = htmlspecialchars($cleanCode !== '' ? $cleanCode : $rawSecret, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
                 $emailConfig = json_decode((string)Config::get("email_config"), true);
                 $footer = is_array($emailConfig) && is_scalar($emailConfig['delivery_footer'] ?? null) ? trim((string)$emailConfig['delivery_footer']) : '';
+                $extraNoteHtml = '';
                 if ($footer !== '') {
-                    $content .= "<br><br>" . nl2br(htmlspecialchars($footer, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+                    $extraNoteHtml = '<tr><td style="padding:14px 28px 0;font-size:12.5px;line-height:1.7;color:#8e9ab0;">' . nl2br(htmlspecialchars($footer, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')) . '</td></tr>';
                 }
-                $this->email->send($order->contact, "【发货提醒】您购买的卡密发货啦", $content);
+
+                $ctaRowHtml = '';
+                if (!$isPriceDiff) {
+                    $ctaRowHtml = '<tr><td style="padding:20px 28px 6px;">'
+                        . '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>'
+                        . '<td style="padding:0 6px 10px 0;" align="center"><a href="' . htmlspecialchars($tgUrl, ENT_QUOTES, 'UTF-8') . '" target="_blank" style="display:block;padding:12px 14px;border-radius:10px;background:#2e8bff;color:#ffffff;font-size:13.5px;font-weight:700;text-decoration:none;text-align:center;">🤖 Telegram 机器人</a></td>'
+                        . '<td style="padding:0 6px 10px 6px;" align="center"><a href="' . htmlspecialchars($actUrl, ENT_QUOTES, 'UTF-8') . '" target="_blank" style="display:block;padding:12px 14px;border-radius:10px;background:#ffffff;color:#06080d;font-size:13.5px;font-weight:700;text-decoration:none;text-align:center;">⚡ 便捷开通</a></td>'
+                        . '<td style="padding:0 0 10px 6px;" align="center"><a href="' . htmlspecialchars($guideUrl, ENT_QUOTES, 'UTF-8') . '" target="_blank" style="display:block;padding:12px 14px;border-radius:10px;background:#182132;border:1px solid #2a3750;color:#e6edf8;font-size:13.5px;font-weight:700;text-decoration:none;text-align:center;">📖 使用指南</a></td>'
+                        . '</tr></table>'
+                        . '</td></tr>';
+                }
+
+                $content = '<!doctype html><html lang="zh-CN"><body style="margin:0;padding:0;background:#06080d;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,\'PingFang SC\',\'Microsoft YaHei\',sans-serif;color:#eef3fb;">'
+                    . '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#06080d;padding:28px 12px;">'
+                    . '<tr><td align="center">'
+                    . '<table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;width:100%;background:#0d121c;border:1px solid #1e283b;border-radius:18px;overflow:hidden;">'
+                    . '<tr><td style="height:4px;background:linear-gradient(90deg,#2e8bff 0%,#d4af37 100%);font-size:0;line-height:0;">&nbsp;</td></tr>'
+                    . '<tr><td style="padding:26px 28px 14px;">'
+                    . '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>'
+                    . '<td style="vertical-align:middle;"><span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:8px;background:#0a335c;color:#ffffff;font-size:13px;font-weight:800;vertical-align:middle;margin-right:10px;">▶</span><span style="font-size:17px;font-weight:800;color:#ffffff;letter-spacing:-0.02em;vertical-align:middle;">HKAIEmby</span></td>'
+                    . '<td align="right" style="vertical-align:middle;font-size:12px;color:#d4af37;font-weight:700;letter-spacing:0.06em;">4K CLOUD CINEMA</td>'
+                    . '</tr></table>'
+                    . '</td></tr>'
+                    . '<tr><td style="padding:4px 28px 16px;">'
+                    . '<div style="font-size:22px;font-weight:800;color:#ffffff;line-height:1.35;margin:0 0 8px;">🎉 感谢购买！您的授权码已发货</div>'
+                    . '<div style="font-size:13.5px;color:#9aa8c0;line-height:1.65;">商品：<strong style="color:#e6edf8;">' . $itemName . '</strong>' . ($tradeNo !== '' ? ' &nbsp;·&nbsp; 订单号：<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#c7d4ea;">' . $tradeNo . '</span>' : '') . '</div>'
+                    . '</td></tr>'
+                    . '<tr><td style="padding:0 28px;">'
+                    . '<div style="background:#070a10;border:1px solid #26344d;border-radius:14px;padding:18px 20px;text-align:center;">'
+                    . '<div style="font-size:11.5px;letter-spacing:0.12em;color:#d4af37;font-weight:700;text-transform:uppercase;margin-bottom:8px;">AUTHORIZATION CODE · 专属授权码</div>'
+                    . '<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:20px;font-weight:800;color:#ffffff;letter-spacing:0.04em;word-break:break-all;padding:4px 0;">' . $displaySecret . '</div>'
+                    . '<div style="font-size:12px;color:#7e8da6;margin-top:8px;">新开账号与老账号续期通用 · 请妥善保管勿泄露他人</div>'
+                    . '</div>'
+                    . '</td></tr>'
+                    . '<tr><td style="padding:18px 28px 0;font-size:13.5px;line-height:1.8;color:#c4cfe2;">'
+                    . '<div>🤖 推荐前往 <strong style="color:#ffffff;">Telegram 官方机器人</strong> 兑换激活（便于后续账号管理、线路切换与续期提醒）。</div>'
+                    . '<div style="margin-top:6px;">⚡ 如不便使用 Telegram，也可点击下方 <strong style="color:#ffffff;">便捷开通</strong>（已自动带入授权码，日后随时可无损绑定 TG）或查看 <strong style="color:#ffffff;">使用指南</strong>。</div>'
+                    . '</td></tr>'
+                    . $ctaRowHtml
+                    . $extraNoteHtml
+                    . '<tr><td style="padding:18px 28px 24px;border-top:1px solid #182132;margin-top:14px;font-size:12px;color:#6f7e97;line-height:1.7;">'
+                    . '本邮件由系统自动发送，请勿直接回复。需要协助请访问 <a href="https://embys.cc/" style="color:#6eb0ff;text-decoration:none;">HKAIEmby 官网</a> 或 <a href="https://shop.embys.cc/" style="color:#6eb0ff;text-decoration:none;">官方商城</a>，或私聊 <a href="https://t.me/EndlessJY" style="color:#6eb0ff;text-decoration:none;">管理员支持</a>。'
+                    . '</td></tr>'
+                    . '</table>'
+                    . '</td></tr></table></body></html>';
+
+                $this->email->send($order->contact, "【HKAIEmby】🎉 感谢购买！您的授权码已发货", $content);
             } catch (\Exception|\Error $e) {
             }
         }

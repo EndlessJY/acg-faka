@@ -547,6 +547,24 @@
                             <!--begin::Input group-->
                             <div class="row mb-6">
                                 <!--begin::Label-->
+                                <label class="col-lg-4 col-form-label fw-bold fs-6">#{t("售罄商品允许进详情页")}</label>
+                                <!--end::Label-->
+                                <!--begin::Col-->
+                                <div class="col-lg-8 d-flex align-items-center gap-3 flex-wrap">
+                                    <div class="form-check form-check-solid form-switch fv-row">
+                                        <input class="form-check-input w-45px h-30px" type="checkbox"
+                                               name="soldout_allow_detail" value="1" #{if $config.soldout_allow_detail== 1} checked #{/if}/>
+                                        <label class="form-check-label"></label>
+                                    </div>
+                                    <span class="text-muted fs-7">#{t("开启后，首页售罄商品仍显示售罄标签，但支持点击进入详情页查看说明（下单按钮自动隐藏）")}</span>
+                                </div>
+                                <!--end::Col-->
+                            </div>
+                            <!--end::Input group-->
+
+                            <!--begin::Input group-->
+                            <div class="row mb-6">
+                                <!--begin::Label-->
                                 <label class="col-lg-4 col-form-label  fw-bold fs-6">#{t("店铺维护公告")}</label>
                                 <!--end::Label-->
                                 <!--begin::Col-->

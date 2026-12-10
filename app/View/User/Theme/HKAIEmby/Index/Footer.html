@@ -1,0 +1,94 @@
+</div>
+<!--hkai-shop-footer-start-->
+<div class="hkai-shop-footer-wrap">
+  <div class="container">
+    <div class="hkai-shop-trust">
+      <div class="hkai-trust-card">
+        <span class="hkai-trust-ico"><i class="fa-duotone fa-regular fa-paper-plane"></i></span>
+        <div>
+          <div class="hkai-trust-title">#{t("Telegram 机器人一站式激活管理")}</div>
+          <p class="hkai-trust-desc">#{t("付款秒发授权码并同步邮件备份，推荐前往 Telegram 官方机器人一键兑码开通、切线、改密与续期。")}</p>
+        </div>
+      </div>
+      <div class="hkai-trust-card">
+        <span class="hkai-trust-ico"><i class="fa-duotone fa-regular fa-film"></i></span>
+        <div>
+          <div class="hkai-trust-title">#{t("4K 杜比视界原画 · 全平台畅看")}</div>
+          <p class="hkai-trust-desc">#{t("深度适配 Apple TV / Infuse / SenPlayer / Yamby / Hills，海外免 VPN 流畅直连。")}</p>
+        </div>
+      </div>
+      <div class="hkai-trust-card">
+        <span class="hkai-trust-ico"><i class="fa-duotone fa-regular fa-shield-check"></i></span>
+        <div>
+          <div class="hkai-trust-title">#{t("5 档家长控制 · 24h 稳定运维")}</div>
+          <p class="hkai-trust-desc">#{t("支持客厅电视影视分级与多端进度同步，每日自动化追新入库，专属管理员直连协助。")}</p>
+        </div>
+      </div>
+    </div>
+    <div class="hkai-shop-footbar">
+      <span>© 2026 HKAIEmby · 4K Dolby Vision Cloud Home Cinema</span>
+      <div class="hkai-shop-footlinks">
+        <a href="https://embys.cc/">#{t("品牌官网")}</a>
+        <a href="https://embys.cc/zh/docs/">#{t("使用指南")}</a>
+        <a href="https://wiki.embys.cc/" target="_blank" rel="noopener">Wiki</a>
+        <a href="https://t.me/HKAIEmbyVIP_bot" target="_blank" rel="noopener">#{t("Telegram 官方机器人")}</a>
+        <a href="/activate" class="hkai-foot-subtle">#{t("网页备用开通")}</a>
+        <a href="https://t.me/EndlessJY" target="_blank" rel="noopener">#{t("联系客服")}</a>
+      </div>
+    </div>
+  </div>
+</div>
+<!--hkai-shop-footer-end-->
+#{if $setting.icp}
+<footer>
+    #{$setting.icp}
+</footer>
+#{/if}
+
+#{js(
+[
+"/assets/common/js/_.js",
+"/assets/user/js/_index.js"
+],
+[
+"/assets/common/js/util/dict.js",
+"/assets/common/js/jquery.min.js",
+"/assets/common/js/toastr.min.js",
+"/assets/common/js/component/loading.js",
+"/assets/common/js/util.js",
+"/assets/common/js/layer/layer.js",
+"/assets/common/js/jquery.pjax.min.js",
+"/assets/common/js/jquery.qrcode.min.js",
+"/assets/common/js/format.js",
+"/assets/common/js/message.js",
+"/assets/common/js/component.js",
+"/assets/common/js/layui/layui.js",
+"/assets/common/js/jquery.treegrid.min.js",
+"/assets/common/js/bootstrap/bootstrap.bundle.min.js",
+"/assets/common/js/table/bootstrap-table.min.js",
+"/assets/common/js/table/bootstrap-table-treegrid.min.js",
+"/assets/common/js/component/form.js",
+"/assets/common/js/component/search.js",
+"/assets/common/js/component/xm-select.js",
+"/assets/common/js/component/tree.select.js",
+"/assets/common/js/component/authtree.js",
+"/assets/common/js/component/table.js",
+"/assets/common/js/component/select2.min.js",
+"/assets/common/js/cache.js",
+"/assets/common/js/editor/editor.js",
+"/assets/common/js/editor/code/code.js",
+"/assets/common/js/component/decimal.js",
+"/assets/user/js/trade.js",
+"/assets/user/js/treasure.js"
+])}
+<!--start::HOOK-->
+#{hook(\App\Consts\Hook::USER_GLOBAL_VIEW_BODY)}
+#{hook(\App\Consts\Hook::USER_VIEW_INDEX_BODY)}
+<!--end::HOOK-->
+<script src="/assets/cache/hkai-sales-boost.js?v=20261209a" defer></script>
+</body>
+<!--start::HOOK-->
+#{hook(\App\Consts\Hook::USER_GLOBAL_VIEW_FOOTER)}
+#{hook(\App\Consts\Hook::USER_VIEW_INDEX_FOOTER)}
+<!--end::HOOK-->
+</html>

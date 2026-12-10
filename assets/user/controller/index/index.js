@@ -13,7 +13,9 @@
 
         data.forEach(item => {
             const isSoldOut = item.stock == 0;
-            $ItemList.append(`<a href="${!isSoldOut ? `/item/${item.id}` : `javascript:void(0);`}" class="item-card-cell" data-id="${item.id}">
+            const allowSoldOutDetail = document.documentElement.getAttribute('data-soldout-allow-detail') === '1';
+            const cardHref = (!isSoldOut || allowSoldOutDetail) ? `/item/${item.id}` : `javascript:void(0);`;
+            $ItemList.append(`<a href="${cardHref}" class="item-card-cell${isSoldOut && allowSoldOutDetail ? ' soldout-clickable' : ''}" data-id="${item.id}">
           <div class="acg-card ${isSoldOut ? `soldout` : ``}">
             <div class="acg-thumb" style="background: url('${item.cover}') center/cover no-repeat;"></div>
             <div class="acg-body">

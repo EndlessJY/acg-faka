@@ -182,6 +182,22 @@ if (!function_exists("user_header_nav")) {
                 "target" => "_self",
                 "match" => "/user/index/query",
             ],
+                    "brand" => [
+                "name" => lang("品牌官网", "tpl"),
+                "url" => "https://embys.cc/" . (function_exists("lang_code") ? (strtolower(lang_code()) === "zh-cn" ? "zh" : strtolower(lang_code())) : "zh") . "/",
+                "icon" => "fa-duotone fa-regular fa-house",
+                "micon" => "home",
+                "target" => "_self",
+                "match" => "",
+            ],
+            "docs" => [
+                "name" => lang("使用指南", "tpl"),
+                "url" => "https://embys.cc/" . (function_exists("lang_code") ? (strtolower(lang_code()) === "zh-cn" ? "zh" : strtolower(lang_code())) : "zh") . "/docs/",
+                "icon" => "fa-duotone fa-regular fa-book-open",
+                "micon" => "menu_book",
+                "target" => "_self",
+                "match" => "",
+            ],
         ];
 
         $items = [];
