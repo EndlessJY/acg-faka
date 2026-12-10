@@ -42,6 +42,46 @@
     border-radius: 16px;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
   }
+  /* Boost contrast on glass auth card across mobile & high-brightness screens */
+  .auth-card {
+    background: rgba(255, 255, 255, 0.92) !important;
+    backdrop-filter: blur(22px) !important;
+    -webkit-backdrop-filter: blur(22px) !important;
+  }
+  .auth-card .auth-subtitle,
+  .auth-card .form-check label,
+  .auth-card p.small {
+    color: #334155 !important;
+    opacity: 1 !important;
+  }
+  .auth-card .form-floating > label {
+    color: #475569 !important;
+    opacity: 0.9 !important;
+  }
+  .auth-card .form-control {
+    min-height: 50px;
+    color: #0f172a !important;
+  }
+  .auth-card .btn-lg {
+    min-height: 46px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root[data-theme="dark"] .auth-card {
+      background: rgba(12, 17, 29, 0.92) !important;
+      border-color: rgba(255, 255, 255, 0.16) !important;
+    }
+    :root[data-theme="dark"] .auth-card .auth-subtitle,
+    :root[data-theme="dark"] .auth-card .form-check label,
+    :root[data-theme="dark"] .auth-card p.small {
+      color: rgba(235, 244, 255, 0.86) !important;
+    }
+    :root[data-theme="dark"] .auth-card .form-floating > label {
+      color: rgba(215, 228, 248, 0.72) !important;
+    }
+    :root[data-theme="dark"] .auth-card .form-control {
+      color: #ffffff !important;
+    }
+  }
 </style>
 </head>
 

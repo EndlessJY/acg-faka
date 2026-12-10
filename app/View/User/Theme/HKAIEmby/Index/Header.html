@@ -206,7 +206,7 @@
     background-attachment: fixed !important;
   }
   #pjax-container {
-    flex: 1 0 auto;
+    flex: 0 0 auto;
     width: 100%;
   }
   .uc-topbar__inner,
@@ -233,15 +233,37 @@
   .shop-search__box {
     max-width: 280px;
   }
-  /* 5-column balanced desktop product grid (zero empty 6th slot) */
+  /* Responsive balanced product grid (2-col on mobile/tablet <= 1023px, 5-col desktop) */
   .item-list {
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 16px !important;
   }
-  @media (min-width: 768px) {
+  @media (min-width: 768px) and (max-width: 1023px) {
     .item-list {
-      grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      gap: 18px !important;
+    }
+  }
+  @media (max-width: 1023px) {
+    /* Eliminate orphan odd last card blank hole on 2-col mobile & tablet */
+    .item-list > .item-card-cell:last-child:nth-child(odd) {
+      grid-column: 1 / -1 !important;
+    }
+    .item-list > .item-card-cell:last-child:nth-child(odd) > * {
+      display: grid !important;
+      grid-template-columns: 128px minmax(0, 1fr) !important;
+      align-items: stretch !important;
+    }
+    .item-list > .item-card-cell:last-child:nth-child(odd) .acg-thumb {
+      height: 100% !important;
+      min-height: 112px !important;
+      border-radius: 12px 0 0 12px !important;
+    }
+  }
+  @media (min-width: 1024px) {
+    .item-list {
+      grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
       gap: 18px !important;
     }
   }
@@ -304,6 +326,30 @@
   .acg-rich strong, .acg-rich b {
     font-weight: 700 !important;
     color: inherit;
+  }
+  /* Inline sold-out banner & soft input lock on /item/* detail pages */
+  .soldout-notice-box {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 15px;
+    border-radius: 12px;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.34);
+    color: #dc2626;
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+  :root[data-theme="dark"] .soldout-notice-box {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(248, 113, 113, 0.42);
+    color: #fca5a5;
+  }
+  .vstack.is-soldout .soldout-lockable {
+    opacity: 0.48;
+    pointer-events: none;
+    user-select: none;
   }
   .hkai-shop-footer-wrap {
     width: 100%;
@@ -514,9 +560,8 @@
       flex-wrap: wrap !important;
       gap: 4px !important;
       margin-bottom: 6px !important;
-    }
-    .acg-body .tags > :nth-child(n+5) {
-      display: none !important;
+      max-height: none !important;
+      overflow: visible !important;
     }
     .acg-body .tags span,
     .acg-body .tags .badge,
@@ -541,24 +586,37 @@
     .acg-body .stats {
       font-size: 11px !important;
     }
-    /* Eliminate orphan 5th card blank hole on mobile: span full row cleanly! */
-    .item-list > .item-card-cell:last-child:nth-child(odd) {
-      grid-column: 1 / -1 !important;
-    }
     .item-list > .item-card-cell:last-child:nth-child(odd) > * {
-      display: grid !important;
       grid-template-columns: 112px minmax(0, 1fr) !important;
-      align-items: stretch !important;
     }
-    .item-list > .item-card-cell:last-child:nth-child(odd) .acg-thumb {
-      height: 100% !important;
-      min-height: 108px !important;
-      border-radius: 12px 0 0 12px !important;
-    }
-    /* Item detail mobile */
+    /* Item detail mobile touch targets (>= 44px) */
     .item-cover {
       max-height: 220px !important;
       padding: 4px !important;
+    }
+    .sku-list .sku {
+      min-height: 44px !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      padding: 8px 12px !important;
+    }
+    .qty-group button,
+    .qty-group input {
+      min-height: 44px !important;
+    }
+    /* Order query mobile layout & 44px touch targets */
+    .order-query-form .d-flex {
+      flex-direction: column !important;
+      align-items: stretch !important;
+      gap: 10px !important;
+    }
+    .order-query-form .d-flex > div {
+      width: 100% !important;
+    }
+    .order-query-form input.form-control,
+    .order-query-form .btn-search-query {
+      min-height: 44px !important;
+      width: 100% !important;
     }
     /* Compact trust cards & footer on mobile */
     .hkai-shop-footer-wrap {

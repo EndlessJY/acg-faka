@@ -184,6 +184,24 @@
         }
     }
 
+    function _SetSoldoutState(isSoldout) {
+        const $lockables = $vstack.children('div').filter(function () {
+            const $el = $(this);
+            return !$el.hasClass('cash-pay') && !$el.hasClass('soldout-notice-box') && !$el.find('.sku-list').length;
+        });
+        if (isSoldout) {
+            $vstack.addClass('is-soldout');
+            $lockables.addClass('soldout-lockable').find('input, button, select, textarea').prop('disabled', true);
+            if (!$vstack.find('.soldout-notice-box').length) {
+                $cashPay.before(`<div class="soldout-notice-box" role="status"><i class="fa-duotone fa-regular fa-circle-exclamation"></i><span>${esc(i18n('该商品当前已售罄，暂不支持下单'))}</span></div>`);
+            }
+        } else {
+            $vstack.removeClass('is-soldout');
+            $lockables.removeClass('soldout-lockable').find('input, button, select, textarea').prop('disabled', false);
+            $vstack.find('.soldout-notice-box').remove();
+        }
+    }
+
     function _GetStock() {
         const $itemStock = $(`.item-stock`);
         util.post({
@@ -193,9 +211,11 @@
                 if (res.data.stock_state <= 0) {
                     $cashPay.fadeOut(150);
                     $itemStock.removeClass("badge-soft-success").addClass("badge-soft-danger").html(`${i18n('已售罄')}`);
+                    _SetSoldoutState(true);
                     return;
                 }
 
+                _SetSoldoutState(false);
                 $itemStock.removeClass("badge-soft-danger").addClass('badge-soft-success').html(`${i18n('库存')} ${res.data.stock}`);
                 //抢购结束也会把付款区收起来，那是另一码事——不能因为这个SKU有货就把它又打开，
                 //否则切一下SKU就能给已经结束的秒杀下单
