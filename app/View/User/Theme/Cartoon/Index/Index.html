@@ -4,7 +4,7 @@
   <div class="panel">
     <div class="panel-header">
       <span class="icon"><i class="fa-duotone fa-regular fa-bullhorn"></i></span>
-      <h6 class="panel-title">#{t("公告")}</h6>
+      <h2 class="panel-title">#{t("公告")}</h2>
     </div>
     <div class="panel-body">
         #{lang($config.notice)}
@@ -15,7 +15,7 @@
   <div class="panel">
     <div class="panel-header">
       <span class="icon"><i class="fa-duotone fa-regular fa-cart-shopping"></i></span>
-      <h6 class="panel-title">#{t("购买")}</h6>
+      <h2 class="panel-title">#{t("购买")}</h2>
     </div>
     <div class="panel-body">
       <div class="mb-3">
@@ -31,5 +31,5 @@
     </div>
   </div>
 </main>
-#{ready("/assets/user/controller/index/index.js")}
+#{ready("/assets/user/controller/index/index.js?rev=20261210c")}
 #{include file="./Footer.html"}
