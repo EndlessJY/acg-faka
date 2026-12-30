@@ -179,8 +179,42 @@ const component = new class Component {
         const createTime = this.escapeHtml(messageData.create_time || messageData.update_time || '');
         const jumpUrl = this.safeNavigationUrl(messageData.jump_url || messageData.url || '');
         const mobile = window.matchMedia && window.matchMedia('(max-width: 640px)').matches;
-        const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         const previousFocus = document.activeElement;
+        const phone = Boolean(window.AdminMobile && typeof window.AdminMobile.isEnabled === 'function' && window.AdminMobile.isEnabled());
+        const follow = index => {
+            const parsed = new URL(jumpUrl, window.location.origin);
+            if (phone && parsed.origin === window.location.origin) {
+                window.AdminMobile.dismissAllThen(() => { window.location.href = parsed.href; });
+                return;
+            }
+            layer.close(index);
+            if (parsed.origin === window.location.origin) {
+                window.location.href = parsed.href;
+            } else {
+                window.open(parsed.href, '_blank', 'noopener,noreferrer');
+            }
+        };
+        const bindImages = $layer => $layer.find('.md-message-preview__content img').on('click keydown', event => {
+            if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
+            event.preventDefault();
+            const src = this.safeMessageImageUrl(event.currentTarget.getAttribute('src'));
+            if (src) this.previewImage(src);
+        });
+        if (phone) {
+            return layer.open({
+                type: 1,
+                title: i18n('消息'),
+                shade: 0.42,
+                shadeClose: true,
+                area: ['100%', '100%'],
+                skin: 'admin-mobile-layer-popup admin-mobile-layer-popup--task md-message-sheet',
+                content: `<article class="md-message-sheet__body"><h2>${title}</h2>${createTime ? `<time>${createTime}</time>` : ''}<div class="md-message-preview__content markdown-body">${content}</div></article>`,
+                btn: jumpUrl ? [i18n('前往地址')] : false,
+                yes: follow,
+                success: layero => bindImages($(layero)),
+                end: () => typeof messageData.onClose === 'function' && messageData.onClose()
+            });
+        }
         let eventNamespace = '';
         const contentHtml = `<article class="md-message-preview" role="document">`
             + `<header class="md-message-preview__header">`
@@ -189,7 +223,7 @@ const component = new class Component {
             + `<button type="button" class="md-message-preview__close" aria-label="${i18n('关闭消息')}"><span class="material-icons-outlined">close</span></button>`
             + `</header><div class="md-message-preview__content markdown-body">${content}</div></article>`;
 
-        return layer.open({
+        const messageIndex = layer.open({
             type: 1,
             title: false,
             closeBtn: 0,
@@ -197,21 +231,13 @@ const component = new class Component {
             resize: false,
             shade: 0.42,
             shadeClose: true,
-            anim: reduceMotion ? -1 : 4,
-            isOutAnim: !reduceMotion,
+            anim: -1,
+            isOutAnim: true,
             area: mobile ? ['100%', '100%'] : '600px',
-            skin: 'md-message-layer',
+            skin: 'md-message-layer acg-dialog acg-motion' + (mobile ? ' acg-dialog--sheet' : ''),
             content: contentHtml,
             btn: jumpUrl ? [`${util.icon('fa-duotone fa-regular fa-arrow-up-right-from-square')} ${i18n('前往地址')}`] : false,
-            yes: index => {
-                const parsed = new URL(jumpUrl, window.location.origin);
-                layer.close(index);
-                if (parsed.origin === window.location.origin) {
-                    window.location.href = parsed.href;
-                } else {
-                    window.open(parsed.href, '_blank', 'noopener,noreferrer');
-                }
-            },
+            yes: follow,
             success: (layero, index) => {
                 const $layer = $(layero);
                 const headingId = `md-message-preview-title-${index}`;
@@ -219,12 +245,7 @@ const component = new class Component {
                 $layer.attr({role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': headingId});
                 $layer.find('.md-message-preview__heading h2').attr('id', headingId);
                 $layer.find('.md-message-preview__close').on('click', () => layer.close(index));
-                $layer.find('.md-message-preview__content img').on('click keydown', event => {
-                    if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
-                    event.preventDefault();
-                    const src = this.safeMessageImageUrl(event.currentTarget.getAttribute('src'));
-                    if (src) this.previewImage(src);
-                });
+                bindImages($layer);
                 if (jumpUrl) {
                     const parsed = new URL(jumpUrl, window.location.origin);
                     $layer.find('.layui-layer-btn0')
@@ -267,28 +288,65 @@ const component = new class Component {
                 if (typeof messageData.onClose === 'function') messageData.onClose();
             }
         });
+        this.dialogMotion(messageIndex);
+        return messageIndex;
     }
 
     previewImage(imageUrl) {
         if (!imageUrl) return;
         const isMobile = Boolean(window.AdminMobile && typeof window.AdminMobile.isEnabled === 'function' && window.AdminMobile.isEnabled());
+        if (isMobile) {
+            this.openImagePreview(imageUrl, true);
+            return;
+        }
+        //电脑版弹窗按打开那一刻的大小居中：原图（列表里显示的是缩略图）还没下载完就打开，会从屏幕中央往右下撑出去。
+        //先等它载入，最多 300ms；更慢的先打开，载入后再居中一次
+        const probe = new Image();
+        let opened = false;
+        const open = () => {
+            if (opened) return;
+            opened = true;
+            this.openImagePreview(imageUrl, false);
+        };
+        probe.onload = open;
+        probe.onerror = open;
+        probe.src = imageUrl;
+        if (probe.complete) {
+            open();
+            return;
+        }
+        setTimeout(open, 300);
+    }
+
+    openImagePreview(imageUrl, isMobile) {
         const previousFocus = document.activeElement;
         const safeUrl = String(imageUrl)
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;');
-        layer.open({
+        const imageIndex = layer.open({
             type: 1,
             title: false,
             closeBtn: isMobile ? 1 : 0,
-            anim: isMobile ? 0 : 5,
+            anim: -1,
+            isOutAnim: true,
             area: isMobile ? ['100vw', '100dvh'] : 'auto',
-            skin: isMobile ? 'md-image-preview-layer' : '',
+            skin: (isMobile ? 'md-image-preview-layer ' : '') + 'acg-dialog acg-motion',
             shadeClose: true,
             content: `<div class="md-image-preview"><img src="${safeUrl}" alt="${i18n('图片预览')}"></div>`,
             success: ($layer) => {
-                if (!isMobile) return;
+                if (!isMobile) {
+                    const img = $layer.find('.md-image-preview img')[0];
+                    img && !img.complete && img.addEventListener('load', () => {
+                        const layero = $layer[0];
+                        $layer.css({
+                            left: Math.max(0, (window.innerWidth - layero.offsetWidth) / 2) + 'px',
+                            top: Math.max(0, (window.innerHeight - layero.offsetHeight) / 2) + 'px'
+                        });
+                    }, {once: true});
+                    return;
+                }
                 $layer.attr({role: 'dialog', 'aria-modal': 'true', 'aria-label': '图片预览'});
                 $layer.find('.layui-layer-close').attr('aria-label', '关闭图片预览');
             },
@@ -298,6 +356,7 @@ const component = new class Component {
                 }
             }
         });
+        this.dialogMotion(imageIndex);
     }
 
     isRowDetailOpen($table, index) {
@@ -330,6 +389,20 @@ const component = new class Component {
                 done && done(res);
             });
         });
+    }
+
+    /**
+     * The settings a plugin's own form script may read. It only has to know whether a credential is stored, so that shows as
+     * dots; a script that draws its own inputs would save the dots back, so there it stays empty.
+     * @param values
+     * @param secrets {field: type} as sent by the server
+     */
+    markSecrets(values, secrets = {}) {
+        const marked = Object.assign({}, values);
+        Object.keys(secrets).forEach(name => {
+            ['input', 'password', 'textarea'].includes(secrets[name]) && (marked[name] = '••••••••');
+        });
+        return marked;
     }
 
     /**
@@ -385,7 +458,7 @@ const component = new class Component {
                 return true;
             }
             if (opt.submit) {
-                util.post(opt.submit, data, res => {
+                util.post(form.submitUrl(opt.submit, data), data, res => {
                     close(index);
                     if (opt.message !== false) {
                         if (!res.msg || res.msg == "success") {
@@ -527,7 +600,9 @@ const component = new class Component {
             maxmin: useAdminMobileFallback ? false : (opt.maxmin ?? true),
             closeBtn: opt.closeBtn ?? 1,
             shadeClose: opt.shadeClose ?? false,
-            anim: useAdminMobileFallback ? 2 : 4,
+            //进出场由 CSS 的 acg-dialog 负责（淡入+轻微放大），不用 layer 自带的翻滚/弹跳
+            anim: -1,
+            isOutAnim: true,
             yes: (index, lay) => {
                 submitPopup(index);
             },
@@ -646,7 +721,7 @@ const component = new class Component {
             openOption.maxmin = false;    // no maximize for a drawer
             openOption.move = false;      // fixed position (no drag)
         }
-        const drawerSkin = isDrawer ? ' component-drawer' : '';
+        const motionSkin = isDrawer ? ' component-drawer acg-motion' : ' acg-dialog acg-motion' + (useAdminMobileFallback ? ' acg-dialog--sheet' : '');
         const mobileFallbackSkin = useAdminMobileFallback ? ' admin-mobile-layer-popup admin-mobile-layer-popup--task' : '';
         const mobileFallbackContent = content => useAdminMobileFallback
             ? '<div class="admin-mobile-popup-form">' + content + '</div>'
@@ -658,16 +733,17 @@ const component = new class Component {
                 openOption.type = 1;
                 openOption.content = mobileFallbackContent(tab[0].content);
                 openOption.title = tab[0].title;
-                openOption.skin = 'component-popup ' + form.getUnique() + drawerSkin + mobileFallbackSkin;
+                openOption.skin = 'component-popup ' + form.getUnique() + motionSkin + mobileFallbackSkin;
                 legacyPopupIndex = layer.open(openOption);
             } else {
                 //多选卡
                 openOption.tab = useAdminMobileFallback
                     ? tab.map(item => Object.assign({}, item, {content: mobileFallbackContent(item.content)}))
                     : tab;
-                openOption.skin = 'layui-layer-tab component-popup ' + form.getUnique() + drawerSkin + mobileFallbackSkin;
+                openOption.skin = 'layui-layer-tab component-popup ' + form.getUnique() + motionSkin + mobileFallbackSkin;
                 legacyPopupIndex = layer.tab(openOption);
             }
+            this.dialogMotion(legacyPopupIndex);
             if (!legacyPopupDestroyed) {
                 $(document).off(legacyLifecycleEvent).one(legacyLifecycleEvent, closeLegacyPopupForPage);
             }
@@ -821,6 +897,42 @@ const component = new class Component {
         }
     }
 
+
+    /**
+     * 弹窗的遮罩跟弹窗一起淡入淡出（样式见 component.css 的 acg-dialog）。
+     * layer 关窗时会立刻删掉遮罩、只给弹窗本身做出场动画；带 acg-motion 的弹窗关闭时，
+     * 先把遮罩摘出 layer 的管理、让它跟着淡出再移除。layer 内部关窗也走 layer.close，所以只需包一层。
+     * @param index layer.open 返回的序号
+     */
+    dialogMotion(index) {
+        const layerApi = window.layer;
+        if (layerApi && typeof layerApi.close === 'function' && !layerApi.close.__acgMotion) {
+            const close = layerApi.close;
+            const motionClose = function (closeIndex) {
+                try {
+                    const box = document.getElementById('layui-layer' + closeIndex);
+                    const shade = document.getElementById('layui-layer-shade' + closeIndex);
+                    if (box && shade && box.classList.contains('acg-motion') && !box.classList.contains('layer-anim-close')) {
+                        shade.removeAttribute('id');
+                        shade.classList.add('acg-dialog-shade', 'is-leaving');
+                        if (box.classList.contains('component-drawer')) {
+                            shade.style.animationDuration = '200ms';
+                        }
+                        const drop = () => shade.remove();
+                        shade.addEventListener('animationend', drop, {once: true});
+                        window.setTimeout(drop, 400);
+                    }
+                } catch (error) {
+                    // layer's own close below still removes everything
+                }
+                return close.apply(this, arguments);
+            };
+            motionClose.__acgMotion = true;
+            layerApi.close = motionClose;
+        }
+        const shade = document.getElementById('layui-layer-shade' + index);
+        shade && shade.classList.add('acg-dialog-shade');
+    }
 
     resizeObserver(element, done) {
         if (!('ResizeObserver' in window)) {

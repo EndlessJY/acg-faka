@@ -135,6 +135,10 @@ class Table {
         this.mobileDictCache = new Map();
         this.mobileDictRequests = new Set();
 
+        //首次加载的骨架行（只在第一批数据回来前出现）
+        this.skeleton = null;
+        this.rowsMeasured = false;
+
         // 详情显示
         this.detail = null;
         this.isShowDetail = false;
@@ -170,6 +174,11 @@ class Table {
         //分页数据
         this.pagination = {size: 10, list: [10, 20, 50, 100, 500, 1000]};
         this.isPagination = true;
+
+        // Rows the phone list already shows while the next batch is on its way
+        this.append = null;
+        this.appendNext = null;
+        this.exhausted = false;
 
         //是否可以单选
         this.singleSelect = false;
@@ -245,8 +254,7 @@ class Table {
      * @param list
      */
     setPagination(size, list) {
-        this.pagination.size = size;
-        this.pagination.list = list;
+        this.pagination = {size: size, list: list, own: Array.isArray(list)};
     }
 
     /**
@@ -574,9 +582,9 @@ class Table {
 
         this.isShowToolbar = true;
         this.search = new Search(this.$toolbar, search, data => {
-            this.$table.bootstrapTable('refresh', {
+            this.$table.bootstrapTable('refresh', this.#fromStart({
                 silent: false, pageNumber: 1, query: data
-            });
+            }));
         }, button);
     }
 
@@ -799,11 +807,28 @@ class Table {
             pageNumber: pageNumber,
             pageSize: pageSize,
             total: total,
+            exhausted: this.exhausted,
             totalPages: this.isPagination && pageSize > 0 ? Math.ceil(total / pageSize) : (total > 0 ? 1 : 0)
         };
     }
 
-    #getSelectionRowState(selectionColumn, row, index) {
+    /** The rendered checkbox of each row, by row index */
+    #getSelectionInputs() {
+        const inputs = new Map();
+        if (!this.isRendered || this.isDestroyed) {
+            return inputs;
+        }
+        const name = this.$table.data('bootstrap.table')?.options?.selectItemName || 'btSelectItem';
+        this.$table.find('tbody > tr[data-index]').find('input[type="checkbox"], input[type="radio"]').each((_, input) => {
+            const index = Number(input.closest('tr').getAttribute('data-index'));
+            if (input.name === name && !inputs.has(index)) {
+                inputs.set(index, input);
+            }
+        });
+        return inputs;
+    }
+
+    #getSelectionRowState(selectionColumn, row, index, input) {
         let disabled = false;
         let selectable = true;
 
@@ -826,24 +851,11 @@ class Table {
         // individual rows. Preserve that final rule in the mobile snapshot even
         // when the desktop input is not currently mounted (for example, during a
         // lifecycle refresh).
-        let selectItemName = 'btSelectItem';
-        if (this.isRendered && !this.isDestroyed) {
-            try {
-                selectItemName = this.$table.bootstrapTable('getOptions')?.selectItemName || selectItemName;
-            } catch (error) {
-                util.debug('Table selection options are not available: ' + this.unique, '#ff4f33');
-            }
-        }
-        const $input = this.isRendered && !this.isDestroyed
-            ? this.$table.find(`tbody > tr[data-index="${index}"] input[type="checkbox"], tbody > tr[data-index="${index}"] input[type="radio"]`)
-                .filter((_, input) => input.name === selectItemName)
-                .first()
-            : $();
-        if (!$input.length && selectionColumn?.checkboxEnabled === false) {
+        if (!input && selectionColumn?.checkboxEnabled === false) {
             disabled = true;
         }
         const formatter = selectionColumn?.fn?.formatter ?? selectionColumn?.formatter;
-        if (!$input.length && typeof formatter === 'function') {
+        if (!input && typeof formatter === 'function') {
             try {
                 const source = selectionColumn?.field
                     ? util.parseStringObject(row, util.replaceDotWithHyphen(selectionColumn.field))
@@ -862,8 +874,8 @@ class Table {
 
         // The rendered input is the authoritative result after bootstrap-table
         // has applied every formatter and hook.
-        if ($input.length) {
-            disabled = disabled || $input.prop('disabled') === true;
+        if (input) {
+            disabled = disabled || input.disabled === true;
         }
 
         selectable = selectable && !disabled;
@@ -896,8 +908,9 @@ class Table {
             const rightId = this.#getFieldValue(right, idField);
             return leftId !== undefined && rightId !== undefined && leftId == rightId;
         };
+        const inputs = selectionColumn ? this.#getSelectionInputs() : null;
         const rowStates = selectionColumn
-            ? pageRows.map((row, index) => this.#getSelectionRowState(selectionColumn, row, index))
+            ? pageRows.map((row, index) => this.#getSelectionRowState(selectionColumn, row, index, inputs.get(index)))
             : [];
         const rows = rawRows.filter(row => {
             const state = rowStates.find(item => sameRow(item.row, row));
@@ -930,8 +943,9 @@ class Table {
             loading: status === 'loading',
             success: status === 'success',
             error: status === 'error' ? this.loadState.error : null,
+            append: Boolean(this.append),
             refresh: refresh,
-            retry: refresh
+            retry: this.append ? () => this.loadMore() : refresh
         };
     }
 
@@ -1157,7 +1171,7 @@ class Table {
             return false;
         }
         const selectionColumn = this.columns.find(column => column?.checkbox === true || column?.radio === true);
-        if (!selectionColumn || (selected && !this.#getSelectionRowState(selectionColumn, found.row, found.index).selectable)) {
+        if (!selectionColumn || (selected && !this.#getSelectionRowState(selectionColumn, found.row, found.index, this.#getSelectionInputs().get(found.index)).selectable)) {
             return false;
         }
         const idField = this.options.idField || 'id';
@@ -1166,6 +1180,21 @@ class Table {
             values: [this.#getFieldValue(found.row, idField)]
         });
         return true;
+    }
+
+    /** Several rows at once; the ones a rule keeps out stay out */
+    setRowsSelected(rows, selected = true) {
+        const selectionColumn = this.columns.find(column => column?.checkbox === true || column?.radio === true);
+        if (!selectionColumn || !this.isRendered || this.isDestroyed) {
+            return false;
+        }
+        const inputs = this.#getSelectionInputs();
+        const idField = this.options.idField || 'id';
+        const values = rows.map(row => this.#findRow(row))
+            .filter(found => found.row && (!selected || this.#getSelectionRowState(selectionColumn, found.row, found.index, inputs.get(found.index)).selectable))
+            .map(found => this.#getFieldValue(found.row, idField));
+        values.length && this.$table.bootstrapTable(selected ? 'checkBy' : 'uncheckBy', {field: idField, values: values});
+        return values.length > 0;
     }
 
     getMobileSnapshot(reason = '') {
@@ -1283,9 +1312,11 @@ class Table {
      * 添加状态切换工具栏
      * @param field
      * @param dict
+     * @param value the state selected from the start, empty for all
      */
-    setState(field, dict) {
+    setState(field, dict, value = '') {
         const $this = this;
+        const initial = String(value ?? '');
         this.isShowToolbar = true;
         this.$toolbar.append(`<div class="table-switch-state ${this.search != null ? 'mt-26' : ''}"><button type="button" class="active">${i18n("全部")}</button></div>`);
         this.$state = this.$toolbar.find('.table-switch-state');
@@ -1293,9 +1324,14 @@ class Table {
             $this.#handleStateButtonClick($(this), $this);
         });
         this.stateField = field;
+        if (initial !== '') this.setWhere('equal-' + field, initial);
         _Dict.advanced(dict, res => {
             res.forEach(state => {
                 let $button = $(`<button type="button" data-value="${state.id}">${util.plainText(state.name)}</button>`);
+                if (initial !== '' && String(state.id) === initial) {
+                    this.$state.find('button.active').removeClass('active');
+                    $button.addClass('active');
+                }
                 $button.click(function () {
                     $this.#handleStateButtonClick($(this), $this);
                 });
@@ -1526,7 +1562,7 @@ class Table {
                     if (val === "" || val === undefined || val === null) {
                         return '-';
                     }
-                    return `<img style="${circle}" class="render-image" role="button" tabindex="0" src="${val}" data-id="${item.id}" alt="${i18n('放大图片')}">`;
+                    return `<img style="${circle}" class="render-image" role="button" tabindex="0" src="${format.attr(val)}" data-id="${item.id}" alt="${i18n('放大图片')}">`;
                 }
                 break;
             default:
@@ -1542,13 +1578,15 @@ class Table {
                         if (result != undefined) {
                             return result;
                         }
+                        //本地字典里没有这个值，不会再有结果
+                        if (typeof column.dict == "object" || _Dict.data?.hasOwnProperty(column.dict)) {
+                            return '-';
+                        }
                         const uuid = util.generateRandStr(10);
                         _Dict.advanced(column.dict, res => {
-                            res.forEach(v => {
-                                if (v.id == val) {
-                                    renderTableDictionaryValue($(`.${uuid}`).parent("td"), v.name);
-                                }
-                            });
+                            //字典里找不到也要收起转圈，不然这一格会一直转下去
+                            const hit = res.find(v => v.id == val);
+                            renderTableDictionaryValue($(`.${uuid}`).parent("td"), hit ? hit.name : '-');
                         });
                         return util.icon("fa-duotone fa-regular fa-spinner icon-spin " + uuid);
                     }
@@ -1584,9 +1622,85 @@ class Table {
         return columns;
     }
 
+    /** What to ask for to get so many rows: the server stops at a hundred, and a page that names its sizes may accept no other */
+    #sizeFor(count) {
+        const {size, list, own} = this.pagination;
+        const sizes = own ? list.filter(item => item <= 100) : [20, 40, 60, 80, 100];
+        return sizes.find(item => item >= count) || Math.max(size, ...sizes);
+    }
+
+    /** Rows per request: a phone screen holds more than the ten rows most desktop pages ask for */
+    #batchSize() {
+        const size = this.pagination.size;
+        return size >= 20 || !window.AdminMobile?.isEnabled?.() ? size : this.#sizeFor(20);
+    }
+
+    /** A new question starts from the first batch again, however far the phone list had been scrolled */
+    #fromStart(options) {
+        const restart = this.isPagination && options?.pageNumber === 1 && !options.pageSize && window.AdminMobile?.isEnabled?.();
+        return restart ? {...options, pageSize: this.#batchSize()} : options;
+    }
+
+    /** Fetches what follows the rows already shown and puts it underneath; the phone list calls it near its end */
+    loadMore(most = false) {
+        if (this.isDestroyed || !this.isRendered || !this.isPagination || typeof this.queryUrl !== 'string' || this.loadState.status === 'loading') {
+            return false;
+        }
+        const rows = this.getRows();
+        const {pageNumber, total} = this.getPagination();
+        if (this.exhausted || pageNumber !== 1 || !rows.length || rows.length >= total) {
+            return false;
+        }
+        const size = most ? this.#sizeFor(100) : this.#batchSize();
+        this.appendNext = {rows: rows, total: total};
+        this.$table.bootstrapTable('refresh', {silent: true, query: {offset: Math.floor(rows.length / size) * size, limit: size}});
+        return true;
+    }
+
+    /** Joins a further batch to the rows before it, and keeps later refreshes asking for all of them */
+    #appendRows(list) {
+        const idField = this.options.idField || 'id';
+        const known = new Set(this.append.rows.map(row => this.#getFieldValue(row, idField)));
+        const rows = this.append.rows.concat(list.filter(row => !known.has(this.#getFieldValue(row, idField))));
+        // Some totals count rows the server never hands out
+        this.exhausted = rows.length === this.append.rows.length;
+        const view = this.$table.data('bootstrap.table');
+        // The answer may come after its page is gone
+        if (view) {
+            view.options.pageSize = this.#sizeFor(rows.length);
+        }
+        return rows;
+    }
+
+    /** The phone list starts from the first row, wherever the desktop table was */
+    leavePaging() {
+        this.desktopPage = {number: this.getPagination().pageNumber, ids: this.getSelectionState().ids};
+        if (this.desktopPage.number > 1) {
+            this.reload({pageNumber: 1});
+        }
+    }
+
+    /** Back to the page and the ticks the desktop table was left with */
+    resetPaging() {
+        const {pageNumber, pageSize, total} = this.getPagination();
+        const {number = 1, ids = []} = this.desktopPage || {};
+        const size = this.pagination.size;
+        const page = Math.min(number, Math.max(1, Math.ceil(total / size)));
+        this.desktopPage = null;
+        if (!this.isPagination || typeof this.queryUrl !== 'string' || (pageSize === size && pageNumber === page)) {
+            return;
+        }
+        if (ids.length) {
+            this.$table.one(`load-success.bs.table${this.eventNamespace}`, () => {
+                this.$table.bootstrapTable('checkBy', {field: this.options.idField || 'id', values: ids});
+            });
+        }
+        this.reload({pageNumber: page, pageSize: size});
+    }
+
     #createOptions() {
         this.options = Object.assign(this.options, {
-            pageSize: this.pagination.size,
+            pageSize: this.#batchSize(),
             pageList: this.pagination.list,
             showRefresh: false,
             cache: true,
@@ -1617,6 +1731,9 @@ class Table {
             //     };
             // },
             queryParams: (params) => {
+                this.append = this.appendNext;
+                this.appendNext = null;
+                this.exhausted = false;
                 this.#setLoadState('loading', null, 'loading');
                 params.page = (params.offset / params.limit) + 1;
                 if (this.queryParams) {
@@ -1630,6 +1747,9 @@ class Table {
                 //自动搜索功能
                 let searchData = this.search?.getData();
                 if (searchData) {
+                    // A field can leave the search bar, the rules of the item picked before for example. Its condition leaves with it
+                    this.searchKeys?.forEach(key => key in searchData || delete this.queryParams[key]);
+                    this.searchKeys = Object.keys(searchData);
                     for (const dataKey in searchData) {
                         if (searchData[dataKey] !== "") {
                             this.queryParams[dataKey] = searchData[dataKey];
@@ -1651,8 +1771,15 @@ class Table {
                 return this.queryParams;
             },
             responseHandler: (response, xhr) => {
+                this.#endSkeleton();
                 this.search?.resetButton();
                 this.response = response;
+                if (!response?.data) {
+                    if (window.AdminMobile?.isEnabled?.()) return {"total": 0, "rows": []};
+                    // A refusal, most often an expired login: say why and leave the rows as they are
+                    message.error(response?.msg || i18n('数据加载失败'));
+                    return {"total": this.$table.bootstrapTable('getOptions').totalRows || 0, "rows": this.$table.bootstrapTable('getData')};
+                }
                 if (response?.data?.list) {
                     response.data.list.forEach(item => {
                         this.handleData[item.id] = item;
@@ -1666,7 +1793,7 @@ class Table {
 
 
                 return {
-                    "total": response.data.total, "rows": response.data.list
+                    "total": response.data.total, "rows": this.append ? this.#appendRows(response.data.list ?? []) : response.data.list
                 }
             },
             detailFormatter: (index, item, element) => {
@@ -1781,6 +1908,8 @@ class Table {
                     this.hasEmittedReady = true;
                     this.#emitLifecycle('ready', 'render');
                 }
+                this.#paintSkeleton();
+                this.#rememberRows();
             },
             rowAttributes: function (row, index) {
                 return {
@@ -1789,8 +1918,15 @@ class Table {
             },
             onLoadSuccess: data => {
                 const idField = this.options.idField || 'id';
+                const shown = this.append?.rows ?? [];
+                this.append = null;
+                // An answer without data is a refusal; the phone list shows its reason and offers another try
+                if (!this.response?.data) {
+                    this.#setLoadState('error', {status: 0, reason: this.response?.msg}, 'load-error');
+                    return;
+                }
                 data.rows.forEach(row => {
-                    if (row.checked === true) {
+                    if (row.checked === true && !shown.includes(row)) {
                         this.$table.bootstrapTable('checkBy', {
                             field: idField,
                             values: [this.#getFieldValue(row, idField)]
@@ -1800,6 +1936,10 @@ class Table {
                 this.#setLoadState('success', null, 'load-success');
             },
             onLoadError: (status, request) => {
+                this.#endSkeleton();
+                if (this.append) {
+                    this.$table.bootstrapTable('load', {total: this.append.total, rows: this.append.rows});
+                }
                 this.#setLoadState('error', {
                     status: Number(status) || request?.status || 0,
                     message: request?.statusText || i18n('数据加载失败')
@@ -1841,7 +1981,8 @@ class Table {
             this.updateUrl(data);
         } else if (typeof this.updateUrl == "string") {
             util.post(this.updateUrl, data, res => {
-                message.success("已更新 (｡•ᴗ-)");
+                // On a phone the switch or the new value is the answer already
+                window.AdminMobile?.isEnabled?.() || message.success("已更新 (｡•ᴗ-)");
                 reload && this.refresh(true);
             }, res => {
                 message.error(res?.msg);
@@ -1852,12 +1993,16 @@ class Table {
 
 
     #deleteDatabase(url, list, done = null) {
-        message.ask("一旦数据被遗弃，您将无法恢复它！", () => {
+        const mobile = window.AdminMobile?.isEnabled?.();
+        const remove = () => {
             util.post(url, {list: list}, res => {
-                message.alert('您选择的数据已被系统永久删除。', 'success');
+                message.alert(mobile ? '已删除' : '您选择的数据已被系统永久删除。', 'success');
                 done && done(res);
             });
-        });
+        };
+        mobile
+            ? message.ask('删除后无法恢复。', remove, '确认删除', '删除')
+            : message.ask("一旦数据被遗弃，您将无法恢复它！", remove);
     }
 
     refresh(silent = true) {
@@ -1865,6 +2010,7 @@ class Table {
             return;
         }
         let expandedRows = this.getExpandedRows();
+        this.refreshes = (this.refreshes || 0) + 1;
         this.$table.bootstrapTable('refresh', {silent: silent});
 
         if (this.isTreeTable) {
@@ -1878,7 +2024,105 @@ class Table {
         if (this.isDestroyed || !this.isRendered) {
             return;
         }
-        this.$table.bootstrapTable('refresh', Object.assign({silent: true}, options));
+        this.$table.bootstrapTable('refresh', Object.assign({silent: true}, this.#fromStart(options)));
+    }
+
+    #rowsMemoryKey() {
+        const container = this.options.container;
+        const id = typeof container === 'string' ? container : (this.$table.attr('id') ? '#' + this.$table.attr('id') : '');
+        return id ? `${window.location.pathname} ${id}` : null;
+    }
+
+    //各表上次的行数与平均行高，整个会话共用一条 sessionStorage，只留最近 40 张表
+    #rowsMemory(key, value = undefined) {
+        try {
+            const store = JSON.parse(window.sessionStorage.getItem('acg-table-rows') || '{}') || {};
+            if (value === undefined) {
+                const memo = store[key];
+                return memo && memo.rows > 0 && memo.height > 0 ? memo : null;
+            }
+            delete store[key];
+            store[key] = value;
+            const keys = Object.keys(store);
+            keys.slice(0, Math.max(0, keys.length - 40)).forEach(old => delete store[old]);
+            window.sessionStorage.setItem('acg-table-rows', JSON.stringify(store));
+        } catch (error) {
+            // private mode / quota: the skeleton just falls back to the default row height
+        }
+        return null;
+    }
+
+    #readRowsMemory() {
+        const key = this.#rowsMemoryKey();
+        return key ? this.#rowsMemory(key) : null;
+    }
+
+    /**
+     * 第一批数据回来之前，用与表头同列数的骨架行占住位置，代替先闪一下的「暂无数据」。
+     * 行数与行高沿用这张表上次的实际结果，数据进来时页面不跳。
+     */
+    #paintSkeleton() {
+        if (!this.skeleton || this.isDestroyed) {
+            return;
+        }
+        const $body = this.$table.children('tbody');
+        const $empty = $body.children('tr.no-records-found');
+        if (!$body.length || $body.children('tr[data-index], tr.component-table-skeleton').length) {
+            return;
+        }
+        const $heads = this.$table.children('thead').children('tr').last().children('th');
+        const columns = parseInt($empty.children('td').attr('colspan'), 10) || $heads.length || 1;
+        const memo = this.#readRowsMemory();
+        const rows = Math.max(1, Math.min(memo?.rows || this.options.pageSize || 10, 12));
+        const height = Math.round(Math.min(Math.max(memo?.height || 48, 36), 160));
+        let html = '';
+        for (let r = 0; r < rows; r++) {
+            html += `<tr class="component-table-skeleton" aria-hidden="true" style="height:${height}px">`;
+            for (let c = 0; c < columns; c++) {
+                html += $heads.eq(c).hasClass('bs-checkbox')
+                    ? '<td><span class="component-table-skeleton__bar component-table-skeleton__bar--box"></span></td>'
+                    : `<td><span class="component-table-skeleton__bar" style="width:${38 + ((r * 5 + c * 11) % 6) * 9}%"></span></td>`;
+            }
+            html += '</tr>';
+        }
+        this.skeleton.saved = $body.children().detach();
+        $body.html(html);
+        this.$table.attr('aria-busy', 'true').closest('.bootstrap-table').addClass('is-skeleton');
+    }
+
+    #endSkeleton() {
+        if (!this.skeleton) {
+            return;
+        }
+        const skeleton = this.skeleton;
+        this.skeleton = null;
+        this.$table.removeAttr('aria-busy').closest('.bootstrap-table').removeClass('is-skeleton');
+        const $body = this.$table.children('tbody');
+        const $rows = $body.children('tr.component-table-skeleton');
+        if ($rows.length) {
+            $rows.remove();
+            skeleton.saved?.length && $body.append(skeleton.saved);
+        }
+    }
+
+    #rememberRows() {
+        if (this.rowsMeasured || this.skeleton || this.isDestroyed) {
+            return;
+        }
+        const key = this.#rowsMemoryKey();
+        const body = this.$table.children('tbody').get(0);
+        if (!key || !body || !body.querySelector(':scope > tr[data-index]')) {
+            return;
+        }
+        this.rowsMeasured = true;
+        window.requestAnimationFrame(() => {
+            const rows = body.querySelectorAll(':scope > tr[data-index]').length;
+            const total = body.getBoundingClientRect().height;
+            if (!rows || !total || !body.isConnected) {
+                return;
+            }
+            this.#rowsMemory(key, {rows: rows, height: Math.round(total / rows)});
+        });
     }
 
     #loadTableSuccess() {
@@ -1988,9 +2232,66 @@ class Table {
         //表单构造参数
         this.#createOptions();
         this.#createRequest();
+        if (typeof this.queryUrl === 'string' && !this.cardView) {
+            this.skeleton = {saved: null};
+        }
         this.$table.bootstrapTable(this.options);
         this.#registerGlobalEvent();
+        this.#watchStickyActions();
         return this;
+    }
+
+    //操作列（.action-col）是 sticky 的：表格比容器宽时给滚动容器标上 is-overflowing / is-scrolled-end，
+    //样式表（md-components.css）据此给操作列垫底色和左侧阴影，否则左右滑动时按钮会叠在别的列上
+    #watchStickyActions() {
+        const scroller = this.$table.get(0)?.closest('.fixed-table-body');
+        if (!scroller) {
+            return;
+        }
+        const sync = () => {
+            const overflow = scroller.scrollWidth - scroller.clientWidth > 1;
+            scroller.classList.toggle('is-overflowing', overflow);
+            scroller.classList.toggle('is-scrolled-end', !overflow || Math.ceil(Math.abs(scroller.scrollLeft) + scroller.clientWidth) >= scroller.scrollWidth - 1);
+        };
+        //并排固定的多个操作列（.action-col--2 / --3）要各自让开右边几列的宽度；合起来超过一半宽度就不固定
+        const measure = () => {
+            const table = this.$table.get(0);
+            const columns = [...(table.tHead?.querySelectorAll('th.action-col') ?? [])].reverse();
+            if (columns.length > 1) {
+                let right = 0;
+                columns.forEach((column, index) => {
+                    table.style.setProperty(`--md-action-right-${index + 1}`, `${right}px`);
+                    right += column.getBoundingClientRect().width;
+                });
+                scroller.classList.toggle('is-actions-wide', right > scroller.clientWidth / 2);
+            }
+            sync();
+        };
+        //用键盘移到被固定列盖住的输入框、链接时，把它让出来（鼠标点链接不算，否则按下后画面一动就点空了）
+        const reveal = ({target}) => {
+            const fixed = target.closest('tr')?.querySelector('.action-col');
+            if (!fixed || target.closest('.action-col') || !target.matches(':focus-visible') || getComputedStyle(fixed).position !== 'sticky') {
+                return;
+            }
+            const covered = target.getBoundingClientRect().right - fixed.getBoundingClientRect().left;
+            if (covered > 0) {
+                scroller.scrollLeft += covered + 8;
+            }
+        };
+        scroller.addEventListener('scroll', sync, {passive: true});
+        scroller.addEventListener('focusin', reveal);
+        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+        if (observer) {
+            observer.observe(scroller);
+            observer.observe(this.$table.get(0));
+        }
+        this.$table.on(`post-body.bs.table${this.eventNamespace}`, measure);
+        measure();
+        this.stickyWatch = () => {
+            scroller.removeEventListener('scroll', sync);
+            scroller.removeEventListener('focusin', reveal);
+            observer?.disconnect();
+        };
     }
 
     destroy() {
@@ -2004,6 +2305,9 @@ class Table {
             this.#emitLifecycle('destroy', 'destroy');
         }
         this.isDestroyed = true;
+        this.skeleton = null;
+        this.stickyWatch?.();
+        this.stickyWatch = null;
         $(document).off(this.eventNamespace).off(this.floatEventNamespace);
         this.$deleteSelector?.off(this.eventNamespace);
         this.$table.off(this.eventNamespace).off(this.floatEventNamespace);

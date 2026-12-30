@@ -78,10 +78,10 @@
                 const race = (__.race && __.race !== '-') ? __.race : '';
                 const hasSku = !util.isEmptyOrNotJson(__.sku);
                 if (!race && !hasSku) return '-';
-                let rows = `<div class="md-pair__row"><span class="md-pair__k">${i18n('类别')}</span><span class="md-pair__v">${i18n(race) || '-'}</span></div>`;
+                let rows = `<div class="md-pair__row"><span class="md-pair__k">${i18n('类别')}</span><span class="md-pair__v">${esc(i18n(race)) || '-'}</span></div>`;
                 if (hasSku) {
                     let badges = '';
-                    for (const x in __.sku) badges += format.badge(`${i18n(x)}: ${i18n(__.sku[x])}`, "a-badge-info");
+                    for (const x in __.sku) badges += format.badge(`${esc(i18n(x))}: ${esc(i18n(__.sku[x]))}`, "a-badge-info");
                     rows += `<div class="md-pair__row"><span class="md-pair__k">SKU</span><span class="md-pair__v">${format.badgeGroup(badges)}</span></div>`;
                 }
                 return `<div class="md-pair">${rows}</div>`;
@@ -142,9 +142,32 @@
     }
 
     // Back from a gateway payment (?tradeNo=): open the card once, the way balance payment does.
+    // Marks the order's result as seen so the product page stops resuming it (#1229). localStorage, not
+    // sessionStorage: after a cross-site round trip Chrome's back/forward cache can restore a stale fork of the latter.
+    function _MarkCheckoutDone(tradeNo) {
+        if (!/^\d{18}$/.test(tradeNo)) return;
+        try {
+            const now = Date.now(), map = JSON.parse(localStorage.getItem('acg:checkout-done')), next = {};
+            if (map && typeof map === 'object' && !Array.isArray(map)) {
+                Object.keys(map).forEach(key => {
+                    const age = now - map[key];
+                    if (Number.isSafeInteger(map[key]) && age >= 0 && age < 600000) next[key] = map[key];
+                });
+            }
+            next[tradeNo] = now;
+            localStorage.setItem('acg:checkout-done', JSON.stringify(next));
+        } catch (e) {}
+    }
+
     // The gateway notify can land after the buyer's redirect, so an unpaid order is polled until it settles.
     const returnNo = String(util.getParam('tradeNo') ?? '').trim();
     if (/^\d{1,32}$/.test(returnNo)) {
+        _MarkCheckoutDone(returnNo);
+        try {
+            if (JSON.parse(sessionStorage.getItem('acg:pending-checkout'))?.tradeNo === returnNo) {
+                sessionStorage.removeItem('acg:pending-checkout');
+            }
+        } catch (e) {}
         const shownKey = `acg:secret-shown:${returnNo}`;
         const tableEl = document.querySelector('#bill-table');
         const alive = () => !!tableEl && document.body.contains(tableEl);

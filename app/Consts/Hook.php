@@ -215,6 +215,7 @@ interface Hook
     /**
      * 店铺共享下单成功之后、订单落库之前，跑在付款事务里（#1167）。
      * 传参 \App\Model\Order $order, \App\Model\Commodity $commodity, \App\Model\Shared $shared, array $result
+     * $shared 是实际成交的店铺：3.8.8 起主货源拒单、由插件改从别的货源出货时（见 ORDER_SHARED_TRADE_FAILOVER），是那一家。
      *
      * $result：trade_no 上游订单号（V4 协议没有，为空串）；delivery_status 上游回报的发货状态，旧版上游不回报时为 null。
      * 此时 $order->secret 是上游返回的内容，delivery_status 是 1。订阅方要接手发货就改这两个字段：
@@ -225,6 +226,35 @@ interface Hook
 
     /** Bind\Shared::trade 把上游下单结果放进 App\Util\Context 的键，供 Order::orderSuccess 取用 */
     public const CONTEXT_SHARED_TRADE = 'shared.trade_result';
+
+    /*
+     * 对接商品换货源（3.8.8 起）。三个点位都传一个 \App\Entity\SharedFailover（按引用），
+     * 订阅方接手成功就调它的 cover() / deliver()，什么都不做 = 照旧。插件请写字面量以兼容旧核心。
+     * 只有「确定没成交」才会触发：超时、回应看不懂这类说不准的情况照旧挂起，预选卡订单不触发。
+     */
+
+    /**
+     * 下单前，主货源库存不够这一单（或查库存失败）。$failover->stage = stock，
+     * net 是本单实收、rent 是主货源进价。订阅方确认别的货源够货就 cover(库存, 本单进价)，
+     * 核心按这个进价记成本、做亏本校验后照常建单；没人 cover 就照旧报「库存不足」或原来的错误。
+     */
+    const ORDER_SHARED_STOCK_SHORT = 0x2203;
+
+    /**
+     * 付款后，主货源明确拒单（SharedTradeFailure::REJECTED）。跑在付款事务里。
+     * 订阅方在别的货源成交就 deliver(发货内容, 实际成交的店铺)，之后的 ORDER_SHARED_TRADE_AFTER
+     * 收到的是这家店铺；别的货源也说不准有没有成交时，订阅方抛 SharedTradeFailure（UNCERTAIN），
+     * 核心按原规则挂起。都不行就什么都不做，核心照旧处理主货源的拒单。
+     * 后台重新取货时，主货源重下仍被拒也会触发这一点。
+     */
+    const ORDER_SHARED_TRADE_FAILOVER = 0x2204;
+
+    /**
+     * 后台「重新向上游取货」，在核心去主货源查单之前。当初把这单交给别的货源、
+     * 结果说不准而挂起的订阅方，要在这里去那家货源查回或补下（同一个请求号），成交就 deliver()；
+     * 不是自己经手的订单不要动，核心会接着走主货源。
+     */
+    const ORDER_SHARED_RETRY_BEFORE = 0x2205;
 
     /* ───────────── 风控 / 人工审核 ─────────────
      *
@@ -264,8 +294,44 @@ interface Hook
      */
     const USER_API_ORDER_DELIVERY_BEGIN = 0x2305;
 
+    /**
+     * 后台审批提现（通过/驳回），在事务内、提现记录已加行锁之后再广播一次
+     * 插件可在此最终确认这笔提现能否被处理（例如对应的链上打款任务是否已在进行中），抛异常即中止审批
+     * @param \App\Model\Cash $cash 已加锁的提现记录
+     * @param int $status 目标状态：1=通过，2=驳回
+     */
+    const ADMIN_API_CASH_DECIDE_LOCKED = 0x2306;
+
+    /**
+     * 会员专属价：给某一位会员计价时触发，列表、详情、结账、分站拿货价、推广差价、对接下游都走这里。
+     * 传参 \App\Entity\CustomPrice $price（按引用）。订阅方按 $price->for->userId 查自己的规则，有就调
+     * $price->unit() / category() / sku()，没有就什么都不做；游客不触发。
+     *
+     * 列表页每件商品触发一次、下单会触发好几次，规则要一次查好放在 App\Util\Context 里，不要逐件查库。
+     * 这里抛出的异常会中止计价：列表退回原价，下单会失败，不会按错的价格成交。
+     * 旧核心没有这个常量：订阅时写 0x2307，旧核心上永远不会触发，插件要自己提示站长升级。
+     */
+    const SERVICE_ORDER_PRICE = 0x2307;
+
     public const HACK_ROUTE_TABLE_COLUMNS = 0x2005;
     public const HACK_ROUTE_TABLE_SEARCH = 0x2006;
+
+    /**
+     * 后台详情抽屉（会员管理、商品管理单击一行滑出的那个）的插件扩充。
+     * 返回 \Kernel\Plugin\Entity\Drawer('user' | 'commodity', JS 对象字面量)->toArray()，
+     * 对象可带 actions（「更多」选单）、quick（快捷功能）、alerts（提醒）、sections（概览区块）、tabs（新分页）。
+     * 旧核心没有这个常数：订阅时写 0x2007，旧核心上只是不出现。
+     */
+    public const HACK_RECORD_DRAWER = 0x2007;
+
+    /**
+     * 会员详情抽屉取完数据之后。传参 int $id, array &$ext, array $data（只读）, bool $owner（看的人是不是站长）。
+     * 插件把自己的数据放进 $ext['插件名']，前端在抽屉扩充的 api.ext 里拿到；抛异常只丢掉插件数据，抽屉照常打开。
+     */
+    public const ADMIN_API_USER_DETAIL = 0x2008;
+
+    /** 商品详情抽屉取完数据之后。传参同 ADMIN_API_USER_DETAIL（$id 是商品 ID） */
+    public const ADMIN_API_COMMODITY_DETAIL = 0x2009;
     public const HACK_SUBMIT_FORM = 0x9038;
     public const HACK_SUBMIT_TAB = 0x9039;
 

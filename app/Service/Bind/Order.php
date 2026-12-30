@@ -4,7 +4,9 @@ declare(strict_types=1);
 namespace App\Service\Bind;
 
 use App\Consts\Hook;
+use App\Entity\CustomPrice;
 use App\Entity\PayEntity;
+use App\Entity\PriceFor;
 use App\Model\Bill;
 use App\Model\Business;
 use App\Model\BusinessLevel;
@@ -41,6 +43,7 @@ use Kernel\Exception\RuntimeException;
 use Kernel\Util\Arr;
 use Kernel\Util\Context;
 use Kernel\Util\Decimal;
+use Kernel\Util\Plugin;
 use Kernel\Waf\Firewall;
 
 class Order implements \App\Service\Order
@@ -117,6 +120,59 @@ class Order implements \App\Service\Order
         return mb_substr($reason !== '' ? $reason : '上游下单失败', 0, 255);
     }
 
+    /**
+     * 这一单能不能交给备用货源插件换货源：有订阅方，且不是预选卡订单（选的是主货源的某一张卡，别家没有）。
+     */
+    private function sharedFailoverEligible(Commodity $commodity, int $cardId, int $point): bool
+    {
+        if ($cardId > 0 && (int)$commodity->draft_status === 1) {
+            return false;
+        }
+        return getHookNum($point) > 0;
+    }
+
+    /** 本单实收：售价扣掉分站分成、推广分成和支付手续费 */
+    private static function netReceived(mixed $amount, mixed $rebate, mixed $divideAmount, mixed $payCost): string
+    {
+        $net = new Decimal(is_numeric($amount) ? (string)$amount : '0', 2);
+        foreach ([$rebate, $divideAmount, $payCost] as $deduct) {
+            if (is_numeric($deduct) && (float)$deduct > 0) {
+                $net = $net->sub((string)$deduct);
+            }
+        }
+        return $net->getAmount();
+    }
+
+    /**
+     * 付款后换货源（3.8.8）。只有主货源明确拒单（确定没成交）才交给订阅方，
+     * 说不准的情况换一家可能买两次，照旧挂起。
+     * @return \App\Entity\SharedFailover|null 别的货源成交了才返回
+     * @throws JSONException 订阅方在别的货源那边也说不准时抛出，调用方按原规则挂起
+     */
+    private function sharedFailover(string $stage, \App\Model\Order $order, Commodity $commodity, ?SharedTradeFailure $refused): ?\App\Entity\SharedFailover
+    {
+        if ($refused !== null && $refused->kind() !== SharedTradeFailure::REJECTED) {
+            return null;
+        }
+        $point = $stage === \App\Entity\SharedFailover::STAGE_RETRY ? Hook::ORDER_SHARED_RETRY_BEFORE : Hook::ORDER_SHARED_TRADE_FAILOVER;
+        if (!$this->sharedFailoverEligible($commodity, (int)$order->card_id, $point)) {
+            return null;
+        }
+
+        $failover = new \App\Entity\SharedFailover($stage, $commodity);
+        $failover->order = $order;
+        $failover->race = (string)$order->race;
+        $failover->sku = is_array($order->sku) ? $order->sku : [];
+        $failover->num = (int)$order->card_num;
+        $failover->net = self::netReceived($order->amount, $order->rebate, $order->divide_amount, $order->pay_cost);
+        $failover->rent = sprintf('%.2F', (float)$order->rent);
+        $failover->failure = $refused;
+
+        \App\Util\Context::set(Hook::CONTEXT_SHARED_TRADE, null);
+        hook($point, $failover);
+        return $failover->delivered() ? $failover : null;
+    }
+
     public function calcAmount(int $owner, int $num, Commodity $commodity, ?UserGroup $group, ?string $race = null, bool $disableSubstation = false, ?array $sku = []): float
     {
         $premium = 0;
@@ -128,12 +184,20 @@ class Order implements \App\Service\Order
             }
         }
 
+        $source = $commodity;
         $commodity = clone $commodity;
 
         $userDefinedConfig = Commodity::parseGroupConfig((string)$commodity->level_price, $group);
 
-        $this->parseConfig($commodity, $group);
+        $this->mergeLevelConfig($commodity, $group);
         $config = (array)$commodity->config;
+
+        $for = PriceFor::buyer($owner);
+        if ($this->customPrice($commodity, $group, $for)?->covers($race, $sku)) {
+            //有专属价就和下单用同一套算法，别在这里再写一份
+            $total = (float)$this->valuation($source, $num, $race, $sku, null, null, $group, $for);
+            return (int)(string)(($total + $num * $premium) * 100) / 100;
+        }
 
         //会员价留空(0)时回退零售价，避免"忘填会员价 = 登录用户 0 元白嫖"
         $price = $owner == 0 ? $commodity->price : $commodity->memberPrice();
@@ -189,7 +253,7 @@ class Order implements \App\Service\Order
         return (int)(string)(($num * $price) * 100) / 100;
     }
 
-    public function valuation(Commodity|int $commodity, int $num = 1, ?string $race = null, ?array $sku = [], ?int $cardId = null, ?string $coupon = null, ?UserGroup $group = null): string
+    public function valuation(Commodity|int $commodity, int $num = 1, ?string $race = null, ?array $sku = [], ?int $cardId = null, ?string $coupon = null, ?UserGroup $group = null, ?PriceFor $for = null): string
     {
         if (is_int($commodity)) {
             $commodity = Commodity::query()->find($commodity);
@@ -214,7 +278,13 @@ class Order implements \App\Service\Order
             $price = new Decimal($levelPrice['amount'], 2);
         }
 
-        $this->parseConfig($commodity, $group);
+        $this->mergeLevelConfig($commodity, $group);
+
+        //会员专属价：填了的部分是最终价，单独记在 $fixed，不套批发价和会员组折扣；没填的部分照旧算，最后相加
+        $for ??= PriceFor::current($group);
+        $custom = $this->customPrice($commodity, $group, $for);
+        $fixed = null;
+        $tier = false;
 
         if (!empty($race) && !empty($commodity->config['category'])) {
             $_race = $commodity->config['category'];
@@ -231,6 +301,7 @@ class Order implements \App\Service\Order
                     foreach ($list as $k => $v) {
                         if ($num >= $k) {
                             $price = (new Decimal($v, 2));
+                            $tier = true;
                             break;
                         }
                     }
@@ -245,9 +316,20 @@ class Order implements \App\Service\Order
                 foreach ($list as $k => $v) {
                     if ($num >= $k) {
                         $price = (new Decimal($v, 2));
+                        $tier = true;
                         break;
                     }
                 }
+            }
+        }
+
+        $own = $custom?->base($race);
+        if ($own !== null) {
+            $tierWins = $tier && $custom->allowsWholesale()
+                && bccomp($this->levelDiscount($commodity, $group, $price)->getAmount(), $own, 2) < 0;
+            if (!$tierWins) {
+                $fixed = new Decimal($own, 2);
+                $price = new Decimal("0", 2);
             }
         }
 
@@ -261,6 +343,12 @@ class Order implements \App\Service\Order
 
                 if (!isset($_sku[$k][$v])) {
                     throw new JSONException("此SKU不存在[" . $this->echoSafe($v) . "]");
+                }
+
+                $own = $custom?->premium((string)$k, (string)$v);
+                if ($own !== null) {
+                    $fixed = ($fixed ?? new Decimal("0", 2))->add($own);
+                    continue;
                 }
 
                 $_sku_price = $_sku[$k][$v] ?: 0;
@@ -292,17 +380,10 @@ class Order implements \App\Service\Order
 
         //会员等级折扣禁用（level_disable）只跳过「会员分组折扣」，不影响优惠券——历史上这里直接 return，
         //把下面整段优惠券校验也一并跳过了，导致带券的 level_disable 商品可绕过归属校验。
-        if ($commodity->level_disable != 1 && $group && is_array($group->discount_config)) {
-            $discountConfig = $group->discount_config;
-            asort($discountConfig);
-            $commodityGroups = CommodityGroup::query()->whereIn("id", array_keys($discountConfig))->get();
+        $price = $this->levelDiscount($commodity, $group, $price);
 
-            foreach ($commodityGroups as $commodityGroup) {
-                if (is_array($commodityGroup->commodity_list) && in_array($commodity->id, $commodityGroup->commodity_list)) {
-                    $price = $price->mul((new Decimal($discountConfig[$commodityGroup->id], 3))->div(100)->getAmount());
-                    break;
-                }
-            }
+        if ($fixed !== null) {
+            $price = $price->add($fixed->getAmount());
         }
 
         //优惠券：无论会员等级折扣是否禁用、无论购买数量，只要带了券就必须完整校验（商品券开关 + 单件限制 +
@@ -315,6 +396,10 @@ class Order implements \App\Service\Order
             }
             if ($num != 1) {
                 throw new JSONException("优惠券仅限购买单件商品时使用");
+            }
+            //只拦买家自己：分站和推广人的拿货价也带着这张券算，在那里报错会让别人的单下不了
+            if ($fixed !== null && !$custom->allowsCoupon() && $for->role === PriceFor::BUYER) {
+                throw new JSONException(CustomPrice::COUPON_REFUSED);
             }
             $voucher = Coupon::query()->where("code", $coupon)->first();
             if (!$voucher) {
@@ -331,6 +416,51 @@ class Order implements \App\Service\Order
         }
 
         return $price->mul($num)->getAmount();
+    }
+
+    /** 会员组折扣：商品在哪个折扣组里就按那组打折，商品禁用了等级折扣则原样返回 */
+    private function levelDiscount(Commodity $commodity, ?UserGroup $group, Decimal $price): Decimal
+    {
+        if ($commodity->level_disable == 1 || !$group || !is_array($group->discount_config)) {
+            return $price;
+        }
+
+        $discountConfig = $group->discount_config;
+        asort($discountConfig);
+        $commodityGroups = CommodityGroup::query()->whereIn("id", array_keys($discountConfig))->get();
+
+        foreach ($commodityGroups as $commodityGroup) {
+            if (is_array($commodityGroup->commodity_list) && in_array($commodity->id, $commodityGroup->commodity_list)) {
+                return $price->mul((new Decimal($discountConfig[$commodityGroup->id], 3))->div(100)->getAmount());
+            }
+        }
+
+        return $price;
+    }
+
+    public function customPrice(Commodity $commodity, ?UserGroup $group, ?PriceFor $for = null): ?CustomPrice
+    {
+        if (getHookNum(Hook::SERVICE_ORDER_PRICE) <= 0) {
+            return null;
+        }
+        $for ??= PriceFor::current($group);
+        if ($for->userId <= 0) {
+            return null;
+        }
+        if (!is_array($commodity->config)) {
+            $commodity = clone $commodity;
+            $this->mergeLevelConfig($commodity, $group);
+        }
+
+        $custom = new CustomPrice($commodity, $group, $for);
+        //别的插件会在自己的钩子里问价，分发完要把「当前插件」还给它，否则它接着渲染页面会找错目录
+        $plugin = Plugin::$currentPluginName;
+        try {
+            hook(Hook::SERVICE_ORDER_PRICE, $custom);
+        } finally {
+            Plugin::$currentPluginName = $plugin;
+        }
+        return $custom->isEmpty() ? null : $custom;
     }
 
     /**
@@ -449,7 +579,17 @@ class Order implements \App\Service\Order
         return $price->getAmount();
     }
 
-    public function parseConfig(Commodity &$commodity, ?UserGroup $group): void
+    public function parseConfig(Commodity &$commodity, ?UserGroup $group, ?PriceFor $for = null): void
+    {
+        $this->mergeLevelConfig($commodity, $group);
+        $custom = $this->customPrice($commodity, $group, $for);
+        if ($custom) {
+            $commodity->config = $custom->overlay(fn(mixed $tier): string => $this->levelDiscount($commodity, $group, new Decimal($tier, 2))->getAmount());
+        }
+    }
+
+    /** 把商品配置解析成数组，并入会员等级的独立配置 */
+    private function mergeLevelConfig(Commodity $commodity, ?UserGroup $group): void
     {
         $parseConfig = Ini::toArray((string)$commodity->config);
 
@@ -763,49 +903,54 @@ class Order implements \App\Service\Order
         }
 
         $configCommodity = clone $commodity;
-        $this->parseConfig($configCommodity, $userGroup);
+        $this->mergeLevelConfig($configCommodity, $userGroup);
         $commodityConfig = is_array($configCommodity->config) ? $configCommodity->config : [];
 
-        if (!empty($commodityConfig['category']) && is_array($commodityConfig['category'])) {
+        //类型与规格只收这件商品（按当前会员组）配置里有的。以前没配置的也照存进订单，
+        //被拿来往后台和商家的订单列表里塞网页代码
+        $categories = is_array($commodityConfig['category'] ?? null) ? $commodityConfig['category'] : [];
+        if ($categories !== []) {
             if ($race === '') {
                 throw new JSONException("请选择商品类型");
             }
-            if (!array_key_exists($race, $commodityConfig['category'])) {
+            if (!array_key_exists($race, $categories)) {
                 throw new JSONException("此商品类型不存在[" . $this->echoSafe($race) . "]");
             }
+        } elseif ($race !== '') {
+            throw new JSONException("此商品类型不存在[" . $this->echoSafe($race) . "]");
         }
 
-        if (!empty($commodityConfig['sku']) && is_array($commodityConfig['sku'])) {
-            foreach ($commodityConfig['sku'] as $skuName => $skuOptions) {
-                if (!is_array($skuOptions) || $skuOptions === []) {
-                    continue;
-                }
-                if (!is_array($sku) || !isset($sku[$skuName]) || (string)$sku[$skuName] === '') {
-                    throw new JSONException("请选择{$skuName}");
-                }
-                if (!array_key_exists((string)$sku[$skuName], $skuOptions)) {
-                    throw new JSONException("{$skuName}选择错误");
-                }
-            }
-        }
+        $sku = $this->checkoutSku($commodityConfig, $sku);
 
         $rent = 0;
+        //主货源不够货时，有没有插件能改从别的货源出货（3.8.8，见 Hook::ORDER_SHARED_STOCK_SHORT）
+        $canFailover = $commodity->shared && $this->sharedFailoverEligible($commodity, $cardId, Hook::ORDER_SHARED_STOCK_SHORT);
+        $stockFailure = null;
 
         if ($commodity->shared) {
-            $stock = $this->shared->getItemStock((clone $commodity), $commodity->shared, $commodity->shared_code, $race ?: null, $sku ?: []);
+            try {
+                $stock = $this->shared->getItemStock((clone $commodity), $commodity->shared, $commodity->shared_code, $race ?: null, $sku ?: []);
+            } catch (JSONException $e) {
+                if (!$canFailover) {
+                    throw $e;
+                }
+                $stock = 0;
+                $stockFailure = $e;
+            }
 
             $rent = $this->shared->getValuation((clone $commodity), $commodity->shared, $commodity->shared_code, $num, $race, $sku, $cardId);
         } else {
             $stock = $shopService->getItemStock($commodity, $race, $sku);
         }
 
-        if (($stock == 0 || $num > $stock)) {
+        $stockShort = $stock == 0 || $num > $stock;
+        if ($stockShort && !$canFailover) {
             throw new JSONException("库存不足");
         }
 
         PurchaseLimit::assert($commodity, (int)$owner, (int)$num);
 
-        $amount = $this->valuation($commodity, $num, $race, $sku, $cardId, $coupon, $userGroup);
+        $amount = $this->valuation($commodity, $num, $race, $sku, $cardId, $coupon, $userGroup, PriceFor::buyer($user));
         //对接商品的上游实时报价（询价失败为 0）；下面的 getCost 兜底只是本地估算，不能拿来判断亏本
         $quotedRent = $rent;
         $rent == 0 && $rent = $this->getCost($commodity, $num, $race, $sku, $cardId);
@@ -822,7 +967,7 @@ class Order implements \App\Service\Order
                 $amount = $shopService->getSubstationPrice($commodity, $amount);
                 $_userGroup = UserGroup::get($_user->recharge);
 
-                $rebate = (new Decimal($amount))->sub($this->valuation($commodity, $num, $race, $sku, $cardId, $coupon, $_userGroup))->getAmount();
+                $rebate = (new Decimal($amount))->sub($this->valuation($commodity, $num, $race, $sku, $cardId, $coupon, $_userGroup, PriceFor::substation($_user)))->getAmount();
             }
         } else {
             if ($commodity->owner > 0) {
@@ -850,13 +995,14 @@ class Order implements \App\Service\Order
         } else {
             $x_userGroup = UserGroup::get($x_user->recharge);
 
-            $x_amount = $this->valuation($commodity, $num, $race, $sku, $cardId, $coupon, $x_userGroup);
+            $x_amount = $this->valuation($commodity, $num, $race, $sku, $cardId, $coupon, $x_userGroup, PriceFor::promoter($x_user));
+            //推广人的拿货价与成交价同一口径，都含分站加价
+            $x_amount = $shopService->getSubstationPrice($commodity, $x_amount);
 
             if ($rebate > 0) {
-                $x_amount = $shopService->getSubstationPrice($commodity, $x_amount);
-
                 $x_divideAmount = (new Decimal($amount))->sub($x_amount)->getAmount();
-                if ($rebate > $x_divideAmount) {
+                //没有差价就没有分成
+                if ((float)$x_divideAmount > 0 && $rebate > $x_divideAmount) {
                     $rebate = (new Decimal($rebate))->sub($x_divideAmount)->getAmount();
                     $divideAmount = $x_divideAmount;
                 }
@@ -866,6 +1012,23 @@ class Order implements \App\Service\Order
         }
 
         if ($commodity->shared) {
+            if ($stockShort) {
+                //主货源不够货：问备用货源插件。它要按本单实收判断换过去会不会亏，所以放在分成算完之后
+                $failover = new \App\Entity\SharedFailover(\App\Entity\SharedFailover::STAGE_STOCK, $commodity);
+                $failover->race = (string)$race;
+                $failover->sku = $sku ?: [];
+                $failover->num = (int)$num;
+                $failover->net = self::netReceived($amount, $rebate, $divideAmount, 0);
+                $failover->rent = sprintf('%.2F', (float)$rent);
+                $failover->failure = $stockFailure;
+                hook(Hook::ORDER_SHARED_STOCK_SHORT, $failover);
+                if (!$failover->covered()) {
+                    throw $stockFailure ?? new JSONException("库存不足");
+                }
+                //这一单会由别的货源出货：成本和亏本校验都按那边的进价
+                $quotedRent = $failover->cost();
+                (float)$quotedRent > 0 && $rent = $quotedRent;
+            }
             $this->assertNotBelowUpstreamCost((int)$commodity->id, $quotedRent, $amount, $rebate, $divideAmount, !empty($coupon) && $num == 1);
         }
 
@@ -984,6 +1147,7 @@ class Order implements \App\Service\Order
             hook(Hook::USER_API_ORDER_TRADE_PAY_BEGIN, $lockedCommodity, $order, $pay);
 
             $url = "";
+            $resume = null;
             if ((float)$order->amount <= 0) {
                 //0 元直发**只对「本就免费」的商品成立**：零售价/会员价/各价格档全为 0、无成本、非货源。
                 //否则一个被留空或填 0 的价格档、分站四舍五入抹零、100% 会员折扣，或对接方选中 0 价档，
@@ -992,9 +1156,11 @@ class Order implements \App\Service\Order
                 if ((float)$order->amount < 0) {
                     throw new JSONException("商品价格配置异常，暂时无法下单，请联系商家");
                 }
-                if ($this->commodityHasPositiveValue($lockedCommodity)
-                    && (empty($order->coupon_id)
-                        || bccomp($this->valuation($lockedCommodity, $num, $race, $sku, $cardId, null, $userGroup), "0", 2) <= 0)) {
+                $uncovered = empty($order->coupon_id)
+                    || bccomp($this->valuation($lockedCommodity, $num, $race, $sku, $cardId, null, $userGroup, PriceFor::buyer($user)), "0", 2) <= 0;
+                //后一个条件：本来要收钱的选择（例如只靠规格加价收费），被专属价压成了 0
+                if ($uncovered && ($this->commodityHasPositiveValue($lockedCommodity)
+                        || bccomp($this->valuation($lockedCommodity, $num, $race, $sku, $cardId, null, $userGroup, PriceFor::nobody()), "0", 2) > 0)) {
                     throw new JSONException("商品价格配置异常，暂时无法下单，请联系商家");
                 }
                 $order->amount = "0.00";
@@ -1058,6 +1224,7 @@ class Order implements \App\Service\Order
                         switch ($trade->getType()) {
                             case \App\Pay\Pay::TYPE_REDIRECT:
                                 $url = $order->pay_url;
+                                $resume = $owner == 0 ? 'guest' : 'member';
                                 break;
                             case \App\Pay\Pay::TYPE_LOCAL_RENDER:
                                 $url = '/user/pay/order.' . $order->trade_no . ".1";
@@ -1084,7 +1251,11 @@ class Order implements \App\Service\Order
             // Same rule as the order query: shown only once paid, and a gateway order is still unpaid here.
             $leaveMessage = (int)$order->status === 1 ? \App\Model\Order::resolveLeaveMessage($order->leave_message, null) : null;
 
-            return ['url' => $url, 'amount' => $order->amount, 'tradeNo' => $order->trade_no, 'secret' => $secret, 'leave_message' => $leaveMessage];
+            $result = ['url' => $url, 'amount' => $order->amount, 'tradeNo' => $order->trade_no, 'secret' => $secret, 'leave_message' => $leaveMessage];
+            if ($resume !== null) {
+                $result['resume'] = $resume;
+            }
+            return $result;
         });
         $result["stock"] = $shopService->getItemStock($commodity, $race, $sku);
         return $this->presentDelivery($result);
@@ -1223,8 +1394,19 @@ class Order implements \App\Service\Order
 
         if ($shared) {
             \App\Util\Context::set(Hook::CONTEXT_SHARED_TRADE, null);
+            //实际成交的店铺：主货源拒单、改由别的货源出货时就是那一家
+            $source = $shared;
             try {
-                $order->secret = $this->shared->trade($shared, $commodity, $order->contact, $order->card_num, (int)$order->card_id, $order->create_device, (string)$order->password, (string)$order->race, $order->sku ?: [], $order->widget, $order->trade_no);
+                try {
+                    $order->secret = $this->shared->trade($shared, $commodity, $order->contact, $order->card_num, (int)$order->card_id, $order->create_device, (string)$order->password, (string)$order->race, $order->sku ?: [], $order->widget, $order->trade_no);
+                } catch (SharedTradeFailure $refused) {
+                    $failover = $this->sharedFailover(\App\Entity\SharedFailover::STAGE_TRADE, $order, $commodity, $refused);
+                    if ($failover === null) {
+                        throw $refused;
+                    }
+                    $order->secret = $failover->secret();
+                    $source = $failover->source();
+                }
                 $held = false;
             } catch (JSONException $e) {
                 if (!$this->shouldHoldSharedFailure($e)) {
@@ -1240,7 +1422,7 @@ class Order implements \App\Service\Order
             if (!$held) {
                 $order->delivery_status = 1;
                 $sharedTrade = (array)\App\Util\Context::get(Hook::CONTEXT_SHARED_TRADE) + ['trade_no' => '', 'delivery_status' => null];
-                hook(Hook::ORDER_SHARED_TRADE_AFTER, $order, $commodity, $shared, $sharedTrade);
+                hook(Hook::ORDER_SHARED_TRADE_AFTER, $order, $commodity, $source, $sharedTrade);
             }
         } else {
             if ($commodity->delivery_way == 0) {
@@ -1430,6 +1612,14 @@ class Order implements \App\Service\Order
                 $itemName = htmlspecialchars((string)($commodity->name ?? 'HKAIEmby 会员方案'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
                 $displaySecret = htmlspecialchars($cleanCode !== '' ? $cleanCode : $rawSecret, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
+                // 与订单页面保持一致：优先使用下单时的留言快照，老订单回退到商品留言。
+                $leaveMessage = \App\Model\Order::resolveLeaveMessage($order->leave_message, $commodity->leave_message);
+                $leaveMessageHtml = '';
+                if ($leaveMessage !== null && trim($leaveMessage) !== '') {
+                    $leaveMessageHtml = '<tr><td style="padding:14px 28px 0;"><div style="background:#0a0f18;border:1px solid #1e283b;border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.7;color:#c4cfe2;"><strong style="color:#eef3fb;">发货留言：</strong><br>' . nl2br(htmlspecialchars($leaveMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')) . '</div></td></tr>';
+                }
+
+                // 邮件设置里的「发货邮件附加内容」（#1184），所有商品通用，附在最后
                 $emailConfig = json_decode((string)Config::get("email_config"), true);
                 $footer = is_array($emailConfig) && is_scalar($emailConfig['delivery_footer'] ?? null) ? trim((string)$emailConfig['delivery_footer']) : '';
                 $extraNoteHtml = '';
@@ -1475,6 +1665,7 @@ class Order implements \App\Service\Order
                     . '<div style="margin-top:6px;">⚡ 如不便使用 Telegram，也可点击下方 <strong style="color:#ffffff;">便捷开通</strong>（已自动带入授权码，日后随时可无损绑定 TG）或查看 <strong style="color:#ffffff;">使用指南</strong>。</div>'
                     . '</td></tr>'
                     . $ctaRowHtml
+                    . $leaveMessageHtml
                     . $extraNoteHtml
                     . '<tr><td style="padding:18px 28px 24px;border-top:1px solid #182132;margin-top:14px;font-size:12px;color:#6f7e97;line-height:1.7;">'
                     . '本邮件由系统自动发送，请勿直接回复。需要协助请访问 <a href="https://embys.cc/" style="color:#6eb0ff;text-decoration:none;">HKAIEmby 官网</a> 或 <a href="https://shop.embys.cc/" style="color:#6eb0ff;text-decoration:none;">官方商城</a>，或私聊 <a href="https://t.me/EndlessJY" style="color:#6eb0ff;text-decoration:none;">管理员支持</a>。'
@@ -1508,8 +1699,24 @@ class Order implements \App\Service\Order
         }
 
         \App\Util\Context::set(Hook::CONTEXT_SHARED_TRADE, null);
+        $source = $shared;
         try {
-            $secret = $this->shared->retrieve($shared, $commodity, $order);
+            //当初改由别的货源出货、结果说不准的订单，要先去那一家查；直接回主货源重下可能买两次
+            $failover = $this->sharedFailover(\App\Entity\SharedFailover::STAGE_RETRY, $order, $commodity, null);
+            if ($failover === null) {
+                try {
+                    $secret = $this->shared->retrieve($shared, $commodity, $order);
+                } catch (SharedTradeFailure $refused) {
+                    $failover = $this->sharedFailover(\App\Entity\SharedFailover::STAGE_TRADE, $order, $commodity, $refused);
+                    if ($failover === null) {
+                        throw $refused;
+                    }
+                }
+            }
+            if ($failover !== null) {
+                $secret = $failover->secret();
+                $source = $failover->source();
+            }
         } catch (JSONException $e) {
             throw new JSONException("重新取货失败：" . self::sharedFailureReason($e));
         }
@@ -1518,7 +1725,7 @@ class Order implements \App\Service\Order
         $order->delivery_status = 1;
         $order->shared_error = null;
         $sharedTrade = (array)\App\Util\Context::get(Hook::CONTEXT_SHARED_TRADE) + ['trade_no' => '', 'delivery_status' => null];
-        hook(Hook::ORDER_SHARED_TRADE_AFTER, $order, $commodity, $shared, $sharedTrade);
+        hook(Hook::ORDER_SHARED_TRADE_AFTER, $order, $commodity, $source, $sharedTrade);
         if (!$order->save()) {
             throw new JSONException("保存订单失败，请重试");
         }
@@ -1674,6 +1881,11 @@ class Order implements \App\Service\Order
         $price = $amount / $num;
 
         if ($coupon != "") {
+            $custom = $this->customPrice($commodity, $userGroup, PriceFor::buyer($ow));
+            if ($custom && !$custom->allowsCoupon() && $custom->covers($race, $sku)) {
+                throw new JSONException(CustomPrice::COUPON_REFUSED);
+            }
+
             $voucher = Coupon::query()->where("code", $coupon)->first();
 
             if (!$voucher) {
@@ -1744,6 +1956,53 @@ class Order implements \App\Service\Order
                 "leave_message" => \App\Model\Order::resolveLeaveMessage($order->leave_message, null)
             ];
         });
+    }
+
+    /**
+     * 下单的规格只留配置里有的维度和选项，没选的空值丢掉；每个有选项的维度都必须选。
+     *
+     * @return array<string, string>|null
+     * @throws JSONException
+     */
+    private function checkoutSku(array $config, mixed $sku): ?array
+    {
+        $groups = [];
+        foreach (is_array($config['sku'] ?? null) ? $config['sku'] : [] as $name => $options) {
+            if (is_array($options) && $options !== []) {
+                $groups[(string)$name] = $options;
+            }
+        }
+
+        if ($sku !== null && !is_array($sku)) {
+            throw new JSONException("规格选择错误");
+        }
+
+        $picked = [];
+        foreach ((array)$sku as $name => $value) {
+            if (!is_scalar($value) && $value !== null) {
+                throw new JSONException("规格选择错误");
+            }
+            $value = (string)$value;
+            if ($value === '') {
+                continue;
+            }
+            $name = (string)$name;
+            if (!isset($groups[$name])) {
+                throw new JSONException("规格选择错误");
+            }
+            if (!array_key_exists($value, $groups[$name])) {
+                throw new JSONException("{$name}选择错误");
+            }
+            $picked[$name] = $value;
+        }
+
+        foreach ($groups as $name => $options) {
+            if (!isset($picked[$name])) {
+                throw new JSONException("请选择{$name}");
+            }
+        }
+
+        return $picked ?: null;
     }
 
     private function echoSafe(mixed $value, int $limit = 32): string
