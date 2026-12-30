@@ -65,6 +65,22 @@
         }
     }
 
+    /** On the phone a closing panel gives its history entry back a moment later; reloading before that would leave a dead step behind */
+    function closeAndReload(index) {
+        const reload = () => window.location.reload();
+        if (!mobileGuardEnabled()) {
+            layer.close(index);
+            reload();
+            return;
+        }
+        const timer = window.setTimeout(reload, 1200);
+        window.addEventListener('popstate', () => {
+            window.clearTimeout(timer);
+            reload();
+        }, {once: true});
+        layer.close(index);
+    }
+
     function destroy() {
         if (!controllerActive) return;
         formReady = false;
@@ -189,8 +205,7 @@
                         data: data,
                         done: () => {
                             if (!controllerActive) return;
-                            layer.close(index);
-                            window.location.reload();
+                            closeAndReload(index);
                         },
                         error: res => {
                             if (!controllerActive) return;
@@ -216,6 +231,42 @@
             });
         }
 
+
+        //页面只带模板的名称、版本这些；设置表单（Submit.js 动辄几十 KB）和已保存的设置在打开时再取，
+        //拿到后拼回原来的结构（info、submit、setting），表单脚本里读 values.* 的写法不受影响
+        let settingLoading = false;
+        function openSetting(theme) {
+            const themeKey = String(theme?.info?.KEY || '');
+            if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(themeKey)) {
+                layer.msg(i18n('模板信息不完整，请刷新页面后重试'));
+                return;
+            }
+            if (settingLoading) return;
+            settingLoading = true;
+            util.post({
+                url: '/admin/api/plugin/getThemeConfig',
+                data: {id: themeKey},
+                done: res => {
+                    settingLoading = false;
+                    if (!controllerActive) return;
+                    const data = res?.data || {};
+                    modal(Object.assign({}, theme, {
+                        info: Object.assign({}, theme.info, data.info || {}),
+                        theme: data.theme,
+                        submit: data.submit,
+                        setting: data.setting
+                    }), i18n('模板设置'));
+                },
+                error: res => {
+                    settingLoading = false;
+                    if (controllerActive) message.error(res?.msg);
+                },
+                fail: xhr => {
+                    settingLoading = false;
+                    if (controllerActive) message.error(util.httpFailure(xhr).msg);
+                }
+            });
+        }
 
         /* ── 下拉项内的「更新 / 设置 / 卸载」按钮 ──────────────────────
            原来每个下拉右边配一个「模板设置」按钮，只能配置当前选中的那个；
@@ -411,12 +462,12 @@
             const theme = themes[key];
             if (!theme) return;
 
-            $('select[data-control="select2"]').select2('close');
+            $('select.select2-hidden-accessible').select2('close');
 
             const act = btn.getAttribute('data-theme-act');
 
             if (act === 'setting') {
-                modal(theme, i18n('模板设置'));
+                openSetting(theme);
                 return;
             }
 
@@ -425,20 +476,26 @@
                     layer.msg(i18n('该模板正在使用中，请先切换到其它模板再卸载'));
                     return;
                 }
-                message.ask(
-                    `${i18n('你想要卸载')} <b class="text-danger">${escapeHtml(theme.info.NAME)}</b> ${i18n('吗，该操作会删除模板全部文件，且无法恢复，请慎重操作！')}`,
-                    () => {
+                const uninstall = () => {
+                    if (!controllerActive) return;
+                    util.post('/admin/api/app/uninstall', {
+                        plugin_key: theme.info.KEY,
+                        type: 2
+                    }, res => {
                         if (!controllerActive) return;
-                        util.post('/admin/api/app/uninstall', {
-                            plugin_key: theme.info.KEY,
-                            type: 2
-                        }, res => {
-                            if (!controllerActive) return;
-                            message.info(res.msg);
-                            if (res.code == 200) window.location.reload();
-                        });
-                    }
-                );
+                        message.info(res.msg);
+                        if (res.code == 200) window.location.reload();
+                    });
+                };
+                if (mobileGuardEnabled()) {
+                    AdminMobile.ask({
+                        title: i18n('卸载「{name}」？').replace('{name}', () => theme.info.NAME),
+                        text: i18n('模板文件一并删除，不可恢复。'),
+                        action: i18n('卸载')
+                    }, uninstall);
+                    return;
+                }
+                message.ask(`${i18n('你想要卸载')} <b class="text-danger">${escapeHtml(theme.info.NAME)}</b> ${i18n('吗，该操作会删除模板全部文件，且无法恢复，请慎重操作！')}`, uninstall);
                 return;
             }
 
@@ -553,21 +610,22 @@
                             entranceInput.removeAttribute('aria-disabled');
                         }
                     }
-                    layer.msg(res.msg);
+                    if (mobileGuardEnabled()) message.success(res.msg);
+                    else layer.msg(res.msg);
                     emitFormState('admin:mobile:form-saved', revision);
                 },
                 error: res => {
                     if (!controllerActive) return;
                     saveInFlight = false;
                     setMainSaveBusy(false);
-                    if (mobileGuardEnabled()) window.AdminMobile?.pageWorkflows?.focusFormError?.(formElement(), res?.msg);
+                    if (mobileGuardEnabled()) window.AdminMobile?.settings?.focusError?.(formElement(), res?.msg);
                     message.error(res?.msg || '网站设置保存失败');
                 },
-                fail: () => {
+                fail: xhr => {
                     if (!controllerActive) return;
                     saveInFlight = false;
                     setMainSaveBusy(false);
-                    message.error('网络异常，网站设置未保存');
+                    message.error(mobileGuardEnabled() && xhr?.status ? '保存失败，请稍后重试' : '网络异常，网站设置未保存');
                 }
             });
         };

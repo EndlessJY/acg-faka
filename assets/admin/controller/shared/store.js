@@ -347,6 +347,57 @@
 
         return groups;
     };
+    /** On the phone the form keeps one row for the products. Their list opens as a sheet and goes back into the form afterwards, so it is submitted with it */
+    const mountPickerSheet = ({host, root, search, list, total, actions}) => {
+        const {ui, iconNode, openSheet} = window.AdminMobile;
+        const store = ui.element('div', '', root);
+        const searchInput = search.querySelector('input');
+        const clearSearch = search.querySelector('button');
+        const field = ui.element('label', 'admin-mobile-search', [iconNode('search'), searchInput, clearSearch]);
+        store.hidden = true;
+        root.appendChild(list);
+        searchInput.className = '';
+        searchInput.setAttribute('enterkeyhint', 'search');
+        clearSearch.className = 'admin-mobile-pick__clear';
+        clearSearch.replaceChildren(iconNode('close'));
+        actions.forEach(action => {
+            action.className = '';
+            action.querySelector('.material-icons-outlined')?.remove();
+        });
+        const dock = ui.element('div', 'admin-mobile-toolbar admin-mobile-glass', actions);
+
+        const row = ui.row({
+            label: i18n('远程商品'),
+            value: i18n('请选择'),
+            next: true,
+            run: () => {
+                const sheet = openSheet({
+                    id: 'remote-products',
+                    title: i18n('远程商品'),
+                    subtitle: `${i18n('共')} ${total} ${i18n('件')}`,
+                    content: root,
+                    fullScreen: true,
+                    className: 'admin-mobile-overlay--pick has-search admin-mobile-overlay--products',
+                    primary: {label: i18n('完成'), run: handle => handle.close()},
+                    onClose: () => {
+                        store.appendChild(root);
+                        if (searchInput.value !== '') clearSearch.click();
+                    }
+                });
+                if (!sheet) return;
+                sheet.element.querySelector('.admin-mobile-overlay__head').appendChild(field);
+                sheet.element.appendChild(dock);
+            }
+        });
+        const required = ui.element('span', 'admin-mobile-field__required');
+        required.setAttribute('aria-hidden', 'true');
+        row.querySelector('strong').appendChild(required);
+        host.replaceChildren(ui.element('div', 'admin-mobile-group', row), store);
+        return {
+            surfaces: [root, field, dock],
+            setValue: text => { row.querySelector('.admin-mobile-row__value').textContent = text; }
+        };
+    };
     const mountRemoteProductPicker = (_formInstance, $container, groups) => {
         const host = $container?.get?.(0) || $container?.[0];
         if (!host) return null;
@@ -362,6 +413,7 @@
             icon.setAttribute('aria-hidden', 'true');
             return icon;
         };
+        const phone = mobileAdminEnabled();
         const pickerId = `md-remote-product-picker-${++remoteProductPickerSequence}`;
         const total = groups.reduce((count, group) => count + group.children.length, 0);
         const root = createElement('section', 'md-remote-product-picker');
@@ -508,8 +560,12 @@
         );
         empty.hidden = total > 0;
         list.appendChild(empty);
-        root.append(header, toolbar, list);
-        host.replaceChildren(root);
+        const sheet = phone ? mountPickerSheet({host, root, search, list, total, actions: [selectionButton, selectedCounter, expandButton]}) : null;
+        const surfaces = sheet ? sheet.surfaces : [root];
+        if (!sheet) {
+            root.append(header, toolbar, list);
+            host.replaceChildren(root);
+        }
 
         const applyExpanded = (record, expanded) => {
             record.node.classList.toggle('is-expanded', expanded);
@@ -544,6 +600,7 @@
             const allSelected = total > 0 && selected === total;
             selectedCounter.textContent = `${i18n('已选')} ${selected} ${i18n('件')}`;
             selectedCounter.classList.toggle('is-active', selected > 0);
+            if (sheet) sheet.setValue(selected > 0 ? selectedCounter.textContent : i18n('请选择'));
             selectionButton.disabled = total === 0;
             selectionButton.setAttribute('aria-label', allSelected ? i18n('清空全部已选商品') : i18n('选择全部商品'));
             selectionButton.setAttribute('aria-pressed', allSelected ? 'true' : 'false');
@@ -619,13 +676,13 @@
         };
         const onClick = event => {
             const button = event.target.closest?.('[data-action]');
-            if (!button || !root.contains(button)) return;
+            if (!button || !surfaces.some(surface => surface.contains(button))) return;
             const action = button.dataset.action;
 
             if (action === 'clear-search') {
                 searchInput.value = '';
                 applySearch();
-                searchInput.focus();
+                if (searchInput.isConnected) searchInput.focus();
                 return;
             }
             if (action === 'toggle-group') {
@@ -692,9 +749,11 @@
         };
         root.addEventListener('pointerdown', onPointerDown, true);
         root.addEventListener('focusin', onFocusIn, true);
-        root.addEventListener('input', onInput);
         root.addEventListener('change', onChange);
-        root.addEventListener('click', onClick);
+        surfaces.forEach(surface => {
+            surface.addEventListener('input', onInput);
+            surface.addEventListener('click', onClick);
+        });
         updateSelection();
         updateExpandButton();
 
@@ -702,9 +761,11 @@
             if (searchFrame) cancelFrame(searchFrame);
             root.removeEventListener('pointerdown', onPointerDown, true);
             root.removeEventListener('focusin', onFocusIn, true);
-            root.removeEventListener('input', onInput);
             root.removeEventListener('change', onChange);
-            root.removeEventListener('click', onClick);
+            surfaces.forEach(surface => {
+                surface.removeEventListener('input', onInput);
+                surface.removeEventListener('click', onClick);
+            });
         };
     };
     const normalizeImportTaskItem = value => {
@@ -1196,7 +1257,7 @@
         runImportTask(task);
         return true;
     };
-    const createImportTask = (taskStoreId, storeName, request, queue) => {
+    const createImportTask = (taskStoreId, storeName, request, queue, beforeOpen) => {
         const normalizedRequest = normalizeImportRequest(request);
         if (!normalizedRequest || !Array.isArray(queue) || queue.length === 0 || queue.length > 10000) return null;
         const task = normalizeImportTask({
@@ -1216,6 +1277,7 @@
             persistImportTasks();
             return null;
         }
+        if (beforeOpen) beforeOpen();
         openImportTaskLog(task);
         runImportTask(task);
         return task;
@@ -1409,6 +1471,133 @@
     }
 
 
+    const normalizeSyncProgress = value => {
+        if (!value || typeof value !== 'object') return null;
+        const count = key => {
+            const number = Number(value[key]);
+            return Number.isSafeInteger(number) && number > 0 ? number : 0;
+        };
+        return {
+            total: count('total'),
+            processed: count('processed'),
+            success: count('success'),
+            failed: count('failed'),
+            started_at: count('started_at'),
+            updated_at: count('updated_at'),
+            done: value.done === true
+        };
+    };
+    const formatSyncTime = seconds => {
+        const date = new Date(seconds * 1000);
+        if (!seconds || !Number.isFinite(date.getTime())) return '';
+        const pad = number => String(number).padStart(2, '0');
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    };
+
+    /**
+     * 同步远端商品的批次驱动（#1213）：服务端每次只跑一批，这里按 done 串行续批。
+     * 挂在 window 上，后台 pjax 换页不会打断；整页刷新或关闭会提示。进度以服务端为准，
+     * 中断后在同步日志里「继续同步」即可接着跑。
+     */
+    const syncRunner = window.__mdSharedStoreSyncRunnerV1 || (window.__mdSharedStoreSyncRunnerV1 = (() => {
+        const runs = new Map();
+        const emit = run => run.listeners.forEach(listener => {
+            try {
+                listener(run);
+            } catch (error) {
+            }
+        });
+        const settle = (run, notify) => {
+            run.running = false;
+            emit(run);
+            notify();
+        };
+        const step = (run, mode, busyTries = 0) => {
+            const label = run.name ? `${run.name}：` : '';
+            $.ajax({type: 'post', url: `/admin/api/store/syncRemote?id=${run.id}`, data: {mode: mode}, dataType: 'json'})
+                .done(res => {
+                    if (Number(res?.code) !== 200) {
+                        settle(run, () => message.error(label + (plainMessage(res?.msg) || i18n('同步任务执行失败，请检查同步日志'))));
+                        return;
+                    }
+                    if (res?.data?.busy === true) {
+                        //上一批的响应丢了但服务端还在跑完它：等锁放开再续，别当成失败
+                        if (mode !== 'start' && busyTries < 40) {
+                            setTimeout(() => step(run, mode, busyTries + 1), 3000);
+                            return;
+                        }
+                        settle(run, () => message.error(label + (plainMessage(res?.msg) || i18n('该店铺已有同步或维护任务正在执行，请稍后重试'))));
+                        return;
+                    }
+                    const previous = run.progress;
+                    const progress = normalizeSyncProgress(res?.data);
+                    const stalled = progress && !progress.done && previous
+                        && previous.started_at === progress.started_at
+                        && progress.processed <= previous.processed;
+                    if (!progress || stalled) {
+                        settle(run, () => message.error(label + i18n('服务器返回的进度无效')));
+                        return;
+                    }
+                    run.progress = progress;
+                    if (progress.done) {
+                        settle(run, () => message.success(`${label}${i18n('同步完成：成功')} ${progress.success} ${i18n('个，失败')} ${progress.failed} ${i18n('个')}`));
+                        return;
+                    }
+                    emit(run);
+                    step(run, 'continue');
+                })
+                .fail(() => settle(run, () => message.error(label + i18n('网络异常，同步已暂停，可在同步日志里继续'))));
+        };
+        window.addEventListener('beforeunload', event => {
+            if (!Array.from(runs.values()).some(run => run.running)) return;
+            event.preventDefault();
+            event.returnValue = '';
+        });
+        return {
+            get: (id, name) => {
+                let run = runs.get(id);
+                if (!run) {
+                    run = {id: id, name: '', running: false, progress: null, listeners: new Set()};
+                    runs.set(id, run);
+                }
+                if (name) run.name = name;
+                return run;
+            },
+            start: (run, mode) => {
+                if (run.running) return false;
+                run.running = true;
+                if (mode === 'start') run.progress = null;
+                emit(run);
+                step(run, mode);
+                return true;
+            },
+            subscribe: (run, listener) => {
+                run.listeners.add(listener);
+                return () => run.listeners.delete(listener);
+            }
+        };
+    })());
+    const askResumeSync = (progress, begin) => {
+        const time = formatSyncTime(progress.updated_at);
+        Swal.fire({
+            title: i18n('上次同步没有完成'),
+            html: `<div class="md-sync-resume">
+                <div class="md-sync-resume__stat">${i18n('已处理')} <b>${progress.processed}</b> / ${Math.max(progress.total, progress.processed)}${time ? ` · ${escapeHtml(time)}` : ''}</div>
+                <div class="md-sync-resume__hint">${i18n('继续同步只处理剩下的商品；从头同步会重新同步全部商品。')}</div>
+            </div>`,
+            icon: 'question',
+            showDenyButton: true,
+            showCancelButton: true,
+            confirmButtonText: i18n('继续同步'),
+            denyButtonText: i18n('从头同步'),
+            cancelButtonText: i18n('取消'),
+            customClass: {denyButton: 'md-sync-restart'}
+        }).then(result => {
+            if (result.isConfirmed) begin('resume');
+            else if (result.isDenied) begin('start');
+        });
+    };
+
     table.setColumns([
         {checkbox: true}
         , {
@@ -1438,7 +1627,7 @@
             field: 'type', title: '协议', dict: "_shared_type"
         },
         {
-            field: 'operation', class: "nowrap", title: '操作', type: 'button', buttons: [
+            field: 'operation', class: 'nowrap action-col', title: '操作', type: 'button', buttons: [
                 {
                     icon: 'fa-duotone fa-regular fa-arrows-rotate',
                     tips: "一键同步此店铺下的所有本地商品数据",
@@ -1450,6 +1639,7 @@
                             return;
                         }
                         let logPid = _LogPid = util.generateRandStr(16);
+                        const run = syncRunner.get(id, plainMessage(row?.name));
 
                         trackRequest($.get(`/admin/api/store/getSyncRemoteLog?id=${id}`)).done(response => {
                             if (!controllerActive) return;
@@ -1459,53 +1649,66 @@
                             }
                             const data = response?.data || {};
                             const mobile = mobileAdminEnabled();
-                            let syncing = false;
+                            let serverProgress = normalizeSyncProgress(data.progress);
+                            let $syncLayer = null;
                             let $logText = null;
+                            let unsubscribe = null;
+                            //服务端进度逐个商品落盘，随日志轮询带回来，比本窗口逐批收到的更新
+                            const currentProgress = () => {
+                                const local = run.progress;
+                                if (!local || !serverProgress) return local || serverProgress;
+                                if (local.started_at !== serverProgress.started_at) {
+                                    return local.started_at > serverProgress.started_at ? local : serverProgress;
+                                }
+                                return serverProgress.processed >= local.processed ? serverProgress : local;
+                            };
+                            const renderSyncState = () => {
+                                if (!$syncLayer) return;
+                                const progress = currentProgress();
+                                const paused = !run.running && progress && !progress.done;
+                                $syncLayer.find('.sync-remote-progress').text(progress && (run.running || paused)
+                                    ? `${progress.processed} / ${Math.max(progress.total, progress.processed)}`
+                                    : '');
+                                $syncLayer.find('.sync-item-btn').text(run.running
+                                    ? i18n('正在同步..')
+                                    : (paused ? i18n('继续同步') : i18n('开始同步')));
+                            };
+                            const setLogText = text => {
+                                const textarea = $logText?.get?.(0);
+                                if (!textarea) return;
+                                const pinned = textarea.scrollHeight - textarea.scrollTop - textarea.clientHeight < 48;
+                                textarea.value = text;
+                                if (pinned) textarea.scrollTop = textarea.scrollHeight;
+                            };
+                            const beginSync = mode => {
+                                if (!controllerActive || _LogPid !== logPid) return;
+                                if (mode === 'start') serverProgress = null;
+                                if (syncRunner.start(run, mode)) layer.msg(i18n("开始同步，请观察日志.."));
+                            };
                             openControllerLayer({
                                 type: 1,
                                 shade: 0.4,
                                 shadeClose: true,
-                                title: '<i class="fa-duotone fa-regular fa-ban-bug"></i> ' + i18n('同步日志'),
+                                title: '<i class="fa-duotone fa-regular fa-ban-bug"></i> ' + i18n('同步日志') + ' <span class="sync-remote-progress" aria-live="polite"></span>',
                                 btn: [util.icon("fa-duotone fa-regular fa-arrows-rotate") + "<span class='sync-item-btn'>" + i18n("开始同步") + "</span>", util.icon(`fa-duotone fa-regular fa-broom-wide`) + i18n("清空日志"), util.icon("fa-duotone fa-regular fa-xmark") + i18n("关闭")],
                                 content: '<textarea class="log-textarea form-control" style="width:100%;height:100%;resize:none;"></textarea>',
                                 area: mobile ? ["100%", "100%"] : ["860px", "660px"],
-                                skin: mobile ? 'admin-mobile-layer-popup admin-mobile-layer-popup--task admin-mobile-layer-popup--danger-action md-store-sync-log-layer' : 'md-store-sync-log-layer',
+                                skin: mobile ? 'admin-mobile-layer-popup admin-mobile-layer-popup--task md-store-sync-log-layer' : 'md-store-sync-log-layer',
                                 maxmin: !mobile,
                                 resize: !mobile,
                                 move: !mobile,
-                                btn1: (index, layero) => {
-                                    if (syncing) {
+                                btn1: () => {
+                                    if (run.running) {
                                         layer.msg(i18n("同步任务正在进行，请勿重复提交"));
                                         return false;
                                     }
-                                    const startSync = () => {
-                                        if (!controllerActive || _LogPid !== logPid || syncing) return;
-                                        syncing = true;
-                                        layer.msg(i18n("开始同步，请观察日志.."));
-                                        layero.find('.sync-item-btn').html(i18n("正在同步.."));
-                                        trackRequest($.post(`/admin/api/store/syncRemote?id=${id}`))
-                                            .done(res => {
-                                                if (!controllerActive || _LogPid !== logPid) return;
-                                                if (res?.code === 200) {
-                                                    layer.msg(escapeHtml(plainMessage(res?.msg) || i18n("同步任务已结束")));
-                                                } else {
-                                                    message.error(plainMessage(res?.msg) || i18n("同步任务执行失败，请检查同步日志"));
-                                                }
-                                            })
-                                            .fail((xhr, status) => {
-                                                if (!controllerActive || _LogPid !== logPid || status === 'abort') return;
-                                                message.error("网络异常，无法确认同步任务状态，请检查同步日志后再操作");
-                                            })
-                                            .always(() => {
-                                                syncing = false;
-                                                if (!controllerActive || _LogPid !== logPid) return;
-                                                layero.find('.sync-item-btn').html(i18n("开始同步"));
-                                            });
-                                    };
-                                    if (mobileAdminEnabled()) {
-                                        message.ask('同步会批量更新该远端店铺关联的本地商品数据。确认现在开始吗？', startSync, i18n('确认同步商品？'), i18n('开始同步'));
+                                    const progress = currentProgress();
+                                    if (progress && !progress.done) {
+                                        askResumeSync(progress, beginSync);
+                                    } else if (mobileAdminEnabled()) {
+                                        message.ask('同步会批量更新该远端店铺关联的本地商品数据。确认现在开始吗？', () => beginSync('start'), i18n('确认同步商品？'), i18n('开始同步'));
                                     } else {
-                                        startSync();
+                                        beginSync('start');
                                     }
                                     return false;
                                 },
@@ -1530,8 +1733,13 @@
                                     return false;
                                 },
                                 success: (layero, index) => {
+                                    $syncLayer = $(layero);
                                     $logText = layero.find('.log-textarea');
                                     $logText.val(data?.log ?? '');
+                                    const textarea = $logText.get(0);
+                                    if (textarea) textarea.scrollTop = textarea.scrollHeight;
+                                    unsubscribe = syncRunner.subscribe(run, renderSyncState);
+                                    renderSyncState();
                                     util.timer(() => {
                                         return new Promise(resolve => {
                                             if (!controllerActive || _LogPid !== logPid) {
@@ -1543,9 +1751,11 @@
                                                     resolve(false);
                                                     return;
                                                 }
-                                                const nextLog = res?.data?.log ?? '';
-                                                if ($logText && nextLog != $logText.val()) {
-                                                    $logText.val(nextLog);
+                                                if (res?.code === 200) {
+                                                    const nextLog = res?.data?.log ?? '';
+                                                    if ($logText && nextLog != $logText.val()) setLogText(nextLog);
+                                                    serverProgress = normalizeSyncProgress(res?.data?.progress);
+                                                    renderSyncState();
                                                 }
                                                 resolve(true);
                                             })).fail(() => resolve(controllerActive && _LogPid === logPid));
@@ -1553,8 +1763,12 @@
                                     }, 1500);
                                 },
                                 end: () => {
+                                    if (unsubscribe) unsubscribe();
+                                    unsubscribe = null;
+                                    $syncLayer = null;
                                     $logText = null;
                                     if (_LogPid === logPid) _LogPid = null;
+                                    if (run.running && controllerActive) layer.msg(i18n('同步会在后台继续，完成后会提示'));
                                 }
                             });
                         }).fail((xhr, status) => {
@@ -1627,6 +1841,14 @@
                                 $importPopupLayer = null;
                             };
 
+                            const productField = {
+                                title: false,
+                                name: "auth",
+                                type: "custom",
+                                complete: (form, dom) => mountRemoteProductPicker(form, dom, remoteGroups)
+                            };
+                            const phone = mobileAdminEnabled();
+
                             component.popup({
                                 submit: (result, index) => {
                                     if (!controllerActive) return;
@@ -1673,7 +1895,9 @@
                                         id,
                                         compactLogText(row?.name, 128) || `${i18n('店铺')} ${id}`,
                                         result,
-                                        queue
+                                        queue,
+                                        // The log takes the place of the form on the phone: left open, it would start the same import again
+                                        phone ? () => layer.close(index) : null
                                     );
                                     if (!task) {
                                         creatingImportTask = false;
@@ -1683,13 +1907,14 @@
                                     window.setTimeout(() => {
                                         creatingImportTask = false;
                                     }, 800);
-                                    bindLayerFocus($(`#layui-layer${index}`), true);
+                                    if (!phone) bindLayerFocus($(`#layui-layer${index}`), true);
                                     layer.msg(`${i18n('已创建入库任务，共')} ${queue.length} ${i18n('个商品')}`);
                                 },
                                 tab: [
                                     {
                                         name: util.icon("fa-duotone fa-regular fa-link") + i18n(" 接入货源"),
                                         form: [
+                                            ...(phone ? [productField] : []),
                                             {
                                                 title: "分类导入模式",
                                                 name: "category_mode",
@@ -1774,12 +1999,7 @@
                                                 placeholder: "请选择加价模板",
                                                 tips: "在【店铺共享 - 加价模板】里维护。模板可以一次配好游客价、会员价、每个会员等级的价格，还能对价格取整。模板选「成本价」且这家店铺开了「成本价基准用账号拿货价」时，按上游给你的拿货价加价，其余情况按上游商品价加价。后续远端价变动时也会按同一个模板重算"
                                             },
-                                            {
-                                                title: false,
-                                                name: "auth",
-                                                type: "custom",
-                                                complete: (form, dom) => mountRemoteProductPicker(form, dom, remoteGroups)
-                                            }
+                                            ...(phone ? [] : [productField])
                                         ]
                                     }
                                 ],
@@ -1830,7 +2050,7 @@
                     icon: 'fa-duotone fa-regular fa-trash-can',
                     class: "text-danger",
                     click: (event, value, row, index) => {
-                        message.ask("您确定要移除此远端店铺吗，此操作无法恢复", () => {
+                        const remove = () => {
                             if (!controllerActive) return;
                             const id = storeId(row?.id);
                             if (!id) {
@@ -1842,7 +2062,9 @@
                                 message.success("删除成功");
                                 table.refresh();
                             });
-                        });
+                        };
+                        if (mobileAdminEnabled()) AdminMobile.ask({title: i18n('删除「{name}」？').replace('{name}', () => row.name), text: i18n('删除后不可恢复。'), action: i18n('删除')}, remove);
+                        else message.ask("您确定要移除此远端店铺吗，此操作无法恢复", remove);
                     }
                 },
                 {

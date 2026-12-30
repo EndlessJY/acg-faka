@@ -4,6 +4,9 @@
     const generation = {overview: 0, data: 0, trend: 0};
     const teardown = [];
     const locale = document.documentElement.lang || 'zh-CN';
+    // The phone layout (mobile/dashboard.js) draws its own cards from the same answers
+    let phone = null;
+    const tell = (part, state) => phone && phone.update(part, state);
 
     // ---------------------------------------------------------------------------------------------
     // 请求与失败重试
@@ -20,7 +23,8 @@
         host.replaceChildren();
         host.hidden = true;
     };
-    const renderRetryState = (host, text, retry) => {
+    const renderRetryState = (host, text, retry, part) => {
+        if (part) tell(part, {status: 'error', message: String(text || i18n('加载失败，请重试')), retry});
         if (!host) return;
         const state = document.createElement('div');
         const icon = materialIcon('cloud_off');
@@ -181,22 +185,25 @@
         }
     }
 
-    function renderTodo(todo, isOwner) {
-        const host = document.querySelector('[data-dash-todo]');
-        if (!host) return;
+    function todoItems(todo, isOwner) {
         const cashNum = toNumber(todo?.cash_num);
-        const items = [
+        return [
             {
+                key: 'cash',
                 label: i18n('待审核提现'),
                 count: cashNum,
                 // 提现页只对站长开放：子管理员只看数量，不给一个点进去就没有权限的链接
                 href: isOwner ? '/admin/cash/index' : '',
                 sub: cashNum > 0 ? formatMoney(todo.cash_amount) + (isOwner ? '' : ' · ' + i18n('需站长审核')) : ''
             },
-            {label: i18n('待发货订单'), count: toNumber(todo?.delivery_num), href: '/admin/order/index', sub: ''},
-            {label: i18n('待回复工单'), count: toNumber(todo?.ticket_num), href: '/admin/ticket/index', sub: ''}
+            {key: 'delivery', label: i18n('待发货订单'), count: toNumber(todo?.delivery_num), href: '/admin/order/index', sub: ''},
+            {key: 'ticket', label: i18n('待回复工单'), count: toNumber(todo?.ticket_num), href: '/admin/ticket/index', sub: ''}
         ];
+    }
 
+    function renderTodo(items) {
+        const host = document.querySelector('[data-dash-todo]');
+        if (!host) return;
         host.replaceChildren(...items.map(item => {
             const li = document.createElement('li');
             li.className = 'dash-todo__item' + (item.count > 0 ? ' is-pending' : '');
@@ -220,20 +227,133 @@
         const grid = document.querySelector('[data-dash-earn-grid]');
         const feedback = feedbackHost('overview');
         grid?.setAttribute('aria-busy', 'true');
+        tell('overview', {status: 'loading'});
         trackRequest($.get('/admin/api/dashboard/overview', res => {
             if (!controllerActive || current !== generation.overview) return;
             grid?.setAttribute('aria-busy', 'false');
             if (res.code != 200 || !res.data) {
-                renderRetryState(feedback, res.msg || i18n('数据加载失败，请重试'), loadOverview);
+                renderRetryState(feedback, res.msg || i18n('数据加载失败，请重试'), loadOverview, 'overview');
                 return;
             }
             clearRequestState(feedback);
+            const todo = todoItems(res.data.todo, res.data.is_owner === true);
             renderEarnings(res.data.stats);
-            renderTodo(res.data.todo, res.data.is_owner === true);
+            renderTodo(todo);
+            tell('overview', {status: 'ready', stats: res.data.stats, todo, owner: res.data.is_owner === true});
+            if (res.data.is_owner === true) loadEnvHealth();
         }).fail((xhr, status) => {
             if (!controllerActive || status === 'abort' || current !== generation.overview) return;
             grid?.setAttribute('aria-busy', 'false');
-            renderRetryState(feedback, i18n('网络异常，数据加载失败'), loadOverview);
+            renderRetryState(feedback, i18n('网络异常，数据加载失败'), loadOverview, 'overview');
+        }));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 运行环境：服务器配置拖慢整站（OPcache、Xdebug）时给站长一条可关闭的提示；正常时什么都不显示。
+    // 关掉后只在问题有变化时再出现；结果在本标签页里留 10 分钟，pjax 来回不重复请求
+    // ---------------------------------------------------------------------------------------------
+    const ENV_DISMISS_KEY = 'admin-dashboard-env-dismissed';
+    const ENV_CACHE_MS = 10 * 60 * 1000;
+    const envSignature = issues => issues.map(issue => issue.key + (issue.limit ? ':' + issue.limit : '')).join('|');
+    const envCode = text => span('dash-env__code', text);
+
+    /** 宝塔面板里的操作路径：每一步单独翻译；箭头跟在步骤后面，换行只发生在两步之间 */
+    function envPath(steps) {
+        const line = span('dash-env__fix');
+        line.append(span('dash-env__via', i18n('宝塔')));
+        steps.forEach((step, index) => {
+            const node = span(typeof step === 'string' ? 'dash-env__step' : 'dash-env__step dash-env__step--code');
+            node.append(typeof step === 'string' ? document.createTextNode(step) : step);
+            if (index < steps.length - 1) node.append(span('dash-env__sep', '→'));
+            line.append(node, document.createTextNode(' '));
+        });
+        return line;
+    }
+
+    function envItem(issue, php) {
+        const phpName = 'PHP-' + php;
+        const phpConfig = [i18n('软件商店'), phpName, i18n('设置')];
+        switch (issue.key) {
+            case 'opcache_off':
+                return {label: i18n('OPcache 未开启'), steps: [...phpConfig, i18n('安装扩展'), i18n('安装') + ' opcache']};
+            case 'opcache_full':
+                return issue.limit === 'files'
+                    ? {label: i18n('OPcache 缓存文件数快满'), meta: i18n('已用') + ' ' + toNumber(issue.used) + '%', steps: [...phpConfig, i18n('配置文件'), envCode('opcache.max_accelerated_files=32531')]}
+                    : {label: i18n('OPcache 内存快满'), meta: i18n('已用') + ' ' + toNumber(issue.used) + '%', steps: [...phpConfig, i18n('配置文件'), envCode('opcache.memory_consumption=256')]};
+            case 'xdebug':
+                return {label: i18n('Xdebug 已加载'), steps: [...phpConfig, i18n('安装扩展'), i18n('卸载') + ' xdebug']};
+            default:
+                return null;
+        }
+    }
+
+    function renderEnvHealth(data) {
+        const host = document.querySelector('[data-dash-env]');
+        const list = host?.querySelector('[data-dash-env-list]');
+        if (!host || !list) return;
+        const issues = (Array.isArray(data?.issues) ? data.issues : []).filter(issue => issue && typeof issue.key === 'string');
+        const items = issues.map(issue => envItem(issue, String(data.php || ''))).filter(Boolean);
+        let dismissed = '';
+        try {
+            dismissed = window.localStorage.getItem(ENV_DISMISS_KEY) || '';
+        } catch (error) {}
+        if (!items.length || dismissed === envSignature(issues)) {
+            host.hidden = true;
+            return;
+        }
+        const remember = () => {
+            try {
+                window.localStorage.setItem(ENV_DISMISS_KEY, envSignature(issues));
+            } catch (error) {}
+        };
+        tell('health', {
+            items: items.map(item => ({label: item.label, meta: item.meta, steps: item.steps.map(step => typeof step === 'string' ? {text: step} : {text: step.textContent, code: true})})),
+            dismiss: () => {
+                remember();
+                host.hidden = true;
+            }
+        });
+        list.replaceChildren(...items.map(item => {
+            const li = document.createElement('li');
+            li.className = 'dash-env__item';
+            const label = span('dash-env__label', item.label);
+            if (item.meta) label.append(span('dash-env__meta', item.meta));
+            li.append(label, envPath(item.steps));
+            return li;
+        }));
+        host.classList.remove('is-leaving');
+        host.hidden = false;
+
+        const close = host.querySelector('[data-dash-env-close]');
+        if (close && !close.dataset.bound) {
+            close.dataset.bound = '1';
+            close.addEventListener('click', () => {
+                remember();
+                const hadFocus = host.contains(document.activeElement);
+                const hide = () => {
+                    host.hidden = true;
+                    if (hadFocus) document.querySelector('.dash__main a[href], .dash__main button:not([disabled])')?.focus({preventScroll: true});
+                };
+                if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                    hide();
+                    return;
+                }
+                host.classList.add('is-leaving');
+                setTimeout(hide, 130);
+            });
+        }
+    }
+
+    function loadEnvHealth() {
+        const cached = window.__acgDashEnvHealth;
+        if (cached && Date.now() - cached.at < ENV_CACHE_MS) {
+            renderEnvHealth(cached.data);
+            return;
+        }
+        trackRequest($.get('/admin/api/dashboard/health', res => {
+            if (!controllerActive || res?.code != 200 || !res.data) return;
+            window.__acgDashEnvHealth = {at: Date.now(), data: res.data};
+            renderEnvHealth(res.data);
         }));
     }
 
@@ -299,7 +419,8 @@
         const root = trendRoot();
         const element = root?.querySelector('[data-trend-chart]');
         const data = trend.data;
-        if (!element || !data || typeof echarts === 'undefined') return;
+        // Nothing to size against while the phone layout is on
+        if (!element || !element.clientWidth || !data || typeof echarts === 'undefined') return;
 
         if (!trend.chart || trend.chart.isDisposed()) {
             trend.chart = echarts.init(element);
@@ -375,22 +496,31 @@
         const root = trendRoot();
         const feedback = feedbackHost('trend');
         root?.setAttribute('aria-busy', 'true');
+        tell('trend', {status: 'loading'});
         trackRequest($.get('/admin/api/dashboard/trend', {days: trend.days}, res => {
             if (!controllerActive || current !== generation.trend) return;
             root?.setAttribute('aria-busy', 'false');
             if (res.code != 200 || !res.data || !Array.isArray(res.data.days)) {
-                renderRetryState(feedback, res.msg || i18n('趋势数据加载失败，请重试'), loadTrend);
+                renderRetryState(feedback, res.msg || i18n('趋势数据加载失败，请重试'), loadTrend, 'trend');
                 return;
             }
             clearRequestState(feedback);
             trend.data = res.data;
             trend.hover = -1;
+            tell('trend', {status: 'ready', data: res.data});
             renderTrendSummary();
             renderChart();
         }).fail((xhr, status) => {
             if (!controllerActive || status === 'abort' || current !== generation.trend) return;
             root?.setAttribute('aria-busy', 'false');
-            renderRetryState(feedback, i18n('网络异常，趋势数据加载失败'), loadTrend);
+            renderRetryState(feedback, i18n('网络异常，趋势数据加载失败'), loadTrend, 'trend');
+        }));
+    }
+
+    /** Another range for the phone's headline chart, without touching the range picked for the trend */
+    function loadSeries(days) {
+        trackRequest($.get('/admin/api/dashboard/trend', {days}, res => {
+            if (controllerActive && res.code == 200 && Array.isArray(res.data?.days)) tell('series', {status: 'ready', data: res.data});
         }));
     }
 
@@ -431,18 +561,18 @@
     };
     const cnyAmount = value => (toCents(value) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' CNY';
 
-    function renderRange(range) {
-        const caption = document.querySelector('[data-dash-range]');
-        if (!caption) return;
-        if (!range || !range.start || !range.end) {
-            caption.textContent = i18n('全部时间');
-            return;
-        }
+    function rangeText(range) {
+        if (!range || !range.start || !range.end) return i18n('全部时间');
         const start = String(range.start).slice(0, 10);
         const end = String(range.end).slice(0, 10);
-        caption.textContent = start === end
+        return start === end
             ? fullDate.format(parseDay(start))
             : dayDate.format(parseDay(start)) + ' – ' + dayDate.format(parseDay(end));
+    }
+
+    function renderRange(range) {
+        const caption = document.querySelector('[data-dash-range]');
+        if (caption) caption.textContent = rangeText(range);
     }
 
     function renderKpis(data) {
@@ -674,19 +804,21 @@
         const detail = document.querySelector('[data-dash-detail]');
         const feedback = feedbackHost('data');
         detail?.setAttribute('aria-busy', 'true');
+        tell('data', {status: 'loading'});
         trackRequest($.post('/admin/api/dashboard/data', {type: type}, res => {
             if (!controllerActive || current !== generation.data) return;
             detail?.setAttribute('aria-busy', 'false');
             if (res.code == 200 && res.data) {
                 clearRequestState(feedback);
                 renderDetail(res.data);
+                tell('data', {status: 'ready', data: res.data, range: rangeText(res.data.range)});
                 return;
             }
-            renderRetryState(feedback, res.msg || i18n('经营数据加载失败，请重试'), () => loadDashboardData(type));
+            renderRetryState(feedback, res.msg || i18n('经营数据加载失败，请重试'), () => loadDashboardData(type), 'data');
         }).fail((xhr, status) => {
             if (!controllerActive || status === 'abort' || current !== generation.data) return;
             detail?.setAttribute('aria-busy', 'false');
-            renderRetryState(feedback, i18n('网络异常，经营数据加载失败'), () => loadDashboardData(type));
+            renderRetryState(feedback, i18n('网络异常，经营数据加载失败'), () => loadDashboardData(type), 'data');
         }));
     }
 
@@ -773,12 +905,14 @@
 
     function loadNews() {
         const host = document.querySelector('[data-dash-news]');
+        tell('news', {status: 'loading'});
         trackRequest($.get('/admin/api/app/ad', res => {
             if (!controllerActive || !host) return;
             if (res.code != 200) {
-                renderRetryState(host, res.msg || i18n('公告加载失败，请重试'), loadNews);
+                renderRetryState(host, res.msg || i18n('公告加载失败，请重试'), loadNews, 'news');
                 return;
             }
+            tell('news', {status: 'ready', data: Array.isArray(res.data) ? res.data : []});
             if (!Array.isArray(res.data) || res.data.length === 0) {
                 host.replaceChildren(span('dash-news__empty', i18n('暂无公告')));
                 return;
@@ -786,37 +920,225 @@
             host.replaceChildren(...res.data.map(buildNewsItem));
         }).fail((xhr, status) => {
             if (!controllerActive || status === 'abort' || !host) return;
-            renderRetryState(host, i18n('网络异常，公告加载失败'), loadNews);
+            renderRetryState(host, i18n('网络异常，公告加载失败'), loadNews, 'news');
         }));
     }
 
-    /** 手机上公告很长：允许收起，记住选择 */
-    function initNewsDisclosure() {
-        const card = document.querySelector('.dash-news');
-        const button = card?.querySelector('.dash-news__toggle');
-        const icon = button?.querySelector('.material-icons-outlined');
-        if (!card || !button || !icon) return;
+    // ---------------------------------------------------------------------------------------------
+    // 每日推荐：第一格企业版，后面最多 8 个官方插件/主题（商店把首次上架 7 天内的排最前，其余按天轮换）。
+    // 本机已是企业版、没有后台商店权限或商店连不上时，整块不显示
+    // ---------------------------------------------------------------------------------------------
+    /** 商店页（store/home.js）读同一个键：首次拿到列表后直接打开对应的购买窗口 */
+    const STORE_INTENT_KEY = 'acg_store_intent';
+    /** 本机是专业版才说「升级」，其余一律「开通」（账号在别的机器有授权也一样，不说「重新开通」） */
+    const ENTERPRISE_COPY = {
+        new: ['开通企业版', '全部插件免费 · 专属技术支持'],
+        upgrade: ['升级企业版', '当前设备由专业版升级 · 全部插件免费']
+    };
+    const recommended = new Map();
 
-        const storageKey = 'admin-dashboard-announcements-collapsed';
-        let collapsed = false;
+    /** 商店的名称/简介可能带标签：只取纯文字（悬停提示、判空用），和显示走同一个过滤器，脚本之类的内容不会混进来 */
+    const plainText = value => {
+        let text;
+        if (typeof component !== 'undefined' && typeof component.plainInlineText === 'function') {
+            text = component.plainInlineText(value);
+        } else {
+            const template = document.createElement('template');
+            template.innerHTML = String(value ?? '');
+            template.content.querySelectorAll('script, style, template, noscript').forEach(node => node.remove());
+            text = template.content.textContent;
+        }
+        return String(text || '').replace(/\s+/g, ' ').trim();
+    };
+    /**
+     * 商店的名称/简介带少量排版（粗体、文字颜色）：交给后台共用的过滤器（和应用商店页同一套）保留，
+     * 卡片本身就是链接，过滤后剩下的链接和换行再拆成文字；共用过滤器不在时退回纯文字
+     */
+    const storeInline = value => {
+        const template = document.createElement('template');
+        if (typeof component !== 'undefined' && typeof component.sanitizeInlineHtml === 'function') {
+            template.innerHTML = component.sanitizeInlineHtml(value);
+            template.content.querySelectorAll('a').forEach(link => link.replaceWith(...Array.from(link.childNodes)));
+            template.content.querySelectorAll('br').forEach(br => br.replaceWith(' '));
+        } else {
+            template.content.append(plainText(value));
+        }
+        return template.content;
+    };
+    /** 商店统一按人民币标价，与站点货币无关 */
+    const storePrice = value => '¥' + (toCents(value) / 100).toLocaleString('en-US', {maximumFractionDigits: 2});
+    const formatRecDate = value => {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
+        if (!match) return '';
+        const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
         try {
-            collapsed = window.localStorage.getItem(storageKey) === '1';
-        } catch (error) {}
+            return new Intl.DateTimeFormat(locale, {month: 'short', day: 'numeric'}).format(date);
+        } catch (error) {
+            return `${match[2]}-${match[3]}`;
+        }
+    };
 
-        const render = () => {
-            card.classList.toggle('is-collapsed', collapsed);
-            button.setAttribute('aria-expanded', String(!collapsed));
-            button.setAttribute('aria-label', collapsed ? i18n('展开官方公告') : i18n('收起官方公告'));
-            icon.textContent = collapsed ? 'expand_more' : 'expand_less';
+    /** Both layouts say the same thing: names, descriptions and the price rule are settled here */
+    const leadFacts = enterprise => {
+        const mode = Object.prototype.hasOwnProperty.call(ENTERPRISE_COPY, enterprise?.mode) ? enterprise.mode : 'new';
+        const [title, description] = ENTERPRISE_COPY[mode];
+        const discount = toCents(enterprise?.discount);
+        return {
+            title: i18n(title),
+            description: i18n(description),
+            price: storePrice(enterprise?.price),
+            perk: discount > 0 ? i18n('已抵扣 {amount}').replace('{amount}', () => storePrice(discount / 100)) : i18n('终身可用')
         };
-        button.addEventListener('click', () => {
-            collapsed = !collapsed;
-            render();
-            try {
-                window.localStorage.setItem(storageKey, collapsed ? '1' : '0');
-            } catch (error) {}
+    };
+    const recFacts = plugin => {
+        const theme = Number(plugin.type) === 2;
+        const name = plainText(plugin.plugin_name) || String(plugin.plugin_key || '');
+        const description = plainText(plugin.description);
+        //「企业版专享」：标价超过 9999、企业版能用的插件不显示价格（主人 12-16 定，和应用商店页同一条件）
+        const exclusive = Number(plugin.price) > 9999 && [1, 2].includes(Number(plugin.group));
+        return {
+            theme, name, description, exclusive,
+            kind: theme ? i18n('主题') : i18n('插件'),
+            icon: safeHttpUrl(plugin.icon),
+            fresh: plugin.fresh === true,
+            price: exclusive ? i18n('企业版专享') : storePrice(plugin.price),
+            perk: !exclusive && Number(plugin.group) > 0 ? i18n('企业版免费') : ''
+        };
+    };
+    const rememberIntent = intent => {
+        try {
+            window.sessionStorage.setItem(STORE_INTENT_KEY, JSON.stringify({...intent, at: Date.now()}));
+        } catch (error) {}
+    };
+
+    function buildRecLead(enterprise) {
+        const facts = leadFacts(enterprise);
+        const node = document.createElement('a');
+        node.className = 'dash-rec__item dash-rec__item--lead';
+        node.href = '/admin/store/home';
+        node.dataset.recIntent = 'enterprise';
+
+        const icon = span('dash-rec__icon dash-rec__icon--lead');
+        icon.append(materialIcon('workspace_premium'));
+        const body = span('dash-rec__body');
+        const name = span('dash-rec__name');
+        name.append(span('dash-rec__label', facts.title));
+        body.append(name, span('dash-rec__desc', facts.description));
+        const side = span('dash-rec__side');
+        side.append(span('dash-rec__price dash-num', facts.price), span('dash-rec__perk', facts.perk));
+        node.append(icon, body, side);
+        return node;
+    }
+
+    function buildRecItem(plugin) {
+        const {theme, name, description, icon: src, kind, exclusive, price, perk, fresh} = recFacts(plugin);
+        const node = document.createElement('a');
+        node.className = 'dash-rec__item';
+        node.href = '/admin/store/home';
+        node.dataset.recId = String(plugin.id);
+        node.title = description ? `${name}\n${description}` : name;
+
+        const icon = span('dash-rec__icon');
+        const fallback = () => icon.replaceChildren(materialIcon(theme ? 'palette' : 'extension'));
+        if (src) {
+            const image = document.createElement('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.decoding = 'async';
+            image.addEventListener('error', fallback, {once: true});
+            image.src = src;
+            icon.append(image);
+        } else {
+            fallback();
+        }
+
+        //名字在前，类型标签（插件/主题）和「新上架」跟在后面
+        const label = span('dash-rec__label');
+        label.append(plainText(plugin.plugin_name) ? storeInline(plugin.plugin_name) : name);
+        const title = span('dash-rec__name');
+        title.append(label, span(`dash-rec__tag dash-rec__tag--${theme ? 'theme' : 'plugin'}`, kind));
+        if (fresh) title.append(span('dash-rec__tag dash-rec__tag--new', i18n('新上架')));
+        const body = span('dash-rec__body');
+        body.append(title);
+        if (description) {
+            const desc = span('dash-rec__desc');
+            desc.append(storeInline(plugin.description));
+            body.append(desc);
+        }
+
+        const side = span('dash-rec__side');
+        side.append(span('dash-rec__price ' + (exclusive ? 'dash-rec__price--exclusive' : 'dash-num'), price));
+        if (perk) side.append(span('dash-rec__perk', perk));
+        node.append(icon, body, side);
+        return node;
+    }
+
+    function renderRecommend(card, data) {
+        const items = (Array.isArray(data.list) ? data.list : []).filter(item => Number(item?.id) > 0).slice(0, 8);
+        recommended.clear();
+        items.forEach(item => recommended.set(String(item.id), item));
+        card.querySelector('[data-dash-rec-list]').replaceChildren(buildRecLead(data.enterprise), ...items.map(buildRecItem));
+        card.querySelector('[data-dash-rec-date]').textContent = formatRecDate(data.date);
+
+        const hint = card.querySelector('[data-dash-rec-hint]');
+        if (data.login) {
+            hint.replaceChildren();
+            hint.hidden = true;
+        } else {
+            const link = document.createElement('a');
+            link.href = '/admin/store/home';
+            link.textContent = i18n('登录应用商店');
+            hint.replaceChildren(materialIcon('info'), span('', i18n('登录后会排除你已购买的项目')), link);
+            hint.hidden = false;
+        }
+        card.setAttribute('aria-busy', 'false');
+
+        const lead = leadFacts(data.enterprise);
+        tell('recommend', {
+            status: 'ready',
+            date: formatRecDate(data.date),
+            login: data.login === true,
+            items: [{lead: true, name: lead.title, description: lead.description, price: lead.price, perk: lead.perk, open: () => rememberIntent({kind: 'enterprise'})}]
+                .concat(items.map(plugin => {
+                    const facts = recFacts(plugin);
+                    return Object.assign(facts, {
+                        name: plainText(plugin.plugin_name) ? storeInline(plugin.plugin_name) : facts.name,
+                        title: facts.name,
+                        description: facts.description ? storeInline(plugin.description) : '',
+                        open: () => rememberIntent({kind: 'plugin', plugin})
+                    });
+                }))
         });
-        render();
+    }
+
+    function loadRecommend() {
+        const card = document.querySelector('[data-dash-rec]');
+        if (!card) return;
+        const hide = () => {
+            card.hidden = true;
+            card.setAttribute('aria-busy', 'false');
+            tell('recommend', {status: 'hidden'});
+        };
+        trackRequest($.post('/admin/api/app/recommend', res => {
+            if (!controllerActive) return;
+            if (res?.code == 200 && res.data && !res.data.hidden && res.data.enterprise) {
+                renderRecommend(card, res.data);
+                return;
+            }
+            hide();
+        }).fail((xhr, status) => {
+            if (!controllerActive || status === 'abort') return;
+            hide();
+        }));
+
+        // 只在普通左键点击时留下意图（pjax 随后换页）；新标签页打开的不弹购买窗口
+        card.querySelector('[data-dash-rec-list]')?.addEventListener('click', event => {
+            const item = event.target.closest('a.dash-rec__item');
+            if (!item || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            const plugin = recommended.get(item.dataset.recId || '');
+            const intent = item.dataset.recIntent === 'enterprise' ? {kind: 'enterprise'} : (plugin ? {kind: 'plugin', plugin} : null);
+            if (intent) rememberIntent(intent);
+        });
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -864,7 +1186,7 @@
 
         // 切换明暗主题时重新取色
         trend.themeObserver = new MutationObserver(() => renderChart());
-        trend.themeObserver.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+        trend.themeObserver.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme', 'data-admin-layout']});
     }
 
     function destroyDashboard() {
@@ -881,14 +1203,34 @@
         if (trend.chart && !trend.chart.isDisposed()) trend.chart.dispose();
         trend.chart = null;
         trend.data = null;
+        if (phone) phone.destroy();
+        phone = null;
     }
 
-    initNewsDisclosure();
+    if (window.AdminMobile && AdminMobile.dashboard) {
+        phone = AdminMobile.dashboard.attach(document.querySelector('.dash'), {
+            money: formatMoney,
+            count: formatCount,
+            percent: formatPercent,
+            cny: cnyAmount,
+            symbol: () => format.currencySymbol(),
+            day: value => dayDate.format(parseDay(value)),
+            fullDay: value => fullDate.format(parseDay(value)),
+            shortDay: value => shortDate.format(parseDay(value)),
+            date: formatRecDate,
+            url: safeHttpUrl,
+            announcement: sanitizeAnnouncement,
+            period: selectPeriod,
+            days: selectDays,
+            series: loadSeries
+        });
+    }
     bindInteractions();
     loadOverview();
     loadTrend();
     selectPeriod(0);
     loadNews();
+    loadRecommend();
 
     $(document)
         .off('pjax:beforeReplace.mdDashboard')

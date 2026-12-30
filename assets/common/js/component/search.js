@@ -15,6 +15,7 @@ class Search {
         this.unique = util.generateRandStr(8);
         this.opt = opt;
         this.item = {};
+        this.renamed = {};
         this.controls = {};
         this.click = click;
         this.isDestroyed = false;
@@ -57,8 +58,23 @@ class Search {
         button && this.registerButton(instance);
     }
 
+    /** Like in form.js: a rule called 「时长(天)」 cannot be part of a selector. getData() puts the real name back */
+    #fieldName(name) {
+        if (/^[\p{L}\p{N}_-]+$/u.test(name)) return name;
+        return this.renamed[name] = 'rule_' + util.generateRandStr(12);
+    }
+
+    #own(name) {
+        return this.renamed.hasOwnProperty(name) ? this.renamed[name] : name;
+    }
+
+    #read() {
+        return util.paramsToJSONObject($("." + this.unique).serialize());
+    }
+
     createSearch(item, targetName, sequence = "after") {
         item.title = i18n(item.title);
+        item.name = this.#fieldName(item.name);
         this.item[item.name] = item;
         this.opt.push(item);
         let target = $('.' + this.unique + " .e-" + targetName);
@@ -95,6 +111,9 @@ class Search {
 
 
     removeSearch(name) {
+        const own = this.#own(name);
+        delete this.renamed[name];
+        name = own;
         this.#disposeControl(name);
         $('.' + this.unique + " .e-" + name)?.remove();
         delete this.item[name];
@@ -202,8 +221,16 @@ class Search {
         selectInstance.html(`<option value="">${i18n('全部')}</option>`);
 
         if (item.hasOwnProperty('dict')) {
+            //defaultLabel：字典是异步取的，先放一个已选中的占位选项，第一次查询就带上预设值（例如从详情抽屉跳过来按商品筛选）
+            const pending = item.defaultLabel !== undefined && item.default !== undefined && item.default !== null && String(item.default) !== '';
+            if (pending) {
+                selectInstance.append($('<option>').val(item.default).text(String(item.defaultLabel || ('ID ' + item.default))).prop('selected', true).attr('data-search-placeholder', '1'));
+            }
             _Dict.advanced(item.dict, res => {
                 if (this.isDestroyed) return;
+                if (pending && res.some(s => String(s.id) === String(item.default))) {
+                    selectInstance.find('option[data-search-placeholder]').remove();
+                }
                 res.forEach(s => {
                     const option = $('<option>').val(s.id).text(String(s.name ?? '').replace(/(<([^>]+)>)/ig, ''));
                     option.prop('selected', parseInt(item.default) === parseInt(s.id));
@@ -297,8 +324,13 @@ class Search {
 
     remoteSelectRegister(item) {
         let _this = this;
+        //default（会员 ID 等）可以预先选好：远程下拉没有本地选项，先放一个只含这一项的选项（defaultLabel 当显示文字）
+        const preset = item.default !== undefined && item.default !== null && String(item.default) !== ''
+            ? [{name: String(item.defaultLabel || ('ID ' + item.default)), value: item.default, selected: true}]
+            : null;
         this.controls[item.name] = xmSelect.render({
             el: "." + this.unique + " ." + item.name,
+            ...(preset ? {data: preset} : {}),
             size: 'mini',
             style: {
                 height: '28px'
@@ -353,7 +385,13 @@ class Search {
 
 
     getData() {
-        return util.paramsToJSONObject($("." + this.unique).serialize());
+        const data = this.#read();
+        Object.entries(this.renamed).forEach(([name, own]) => {
+            if (!data.hasOwnProperty(own)) return;
+            data[encodeURIComponent(name)] = data[own];
+            delete data[own];
+        });
+        return data;
     }
 
     /**
@@ -378,10 +416,11 @@ class Search {
      * Read all search values, or one value by its submitted field name.
      */
     value(name = null) {
-        const data = this.getData();
         if (name === null) {
-            return data;
+            return this.getData();
         }
+        name = this.#own(name);
+        const data = this.#read();
         const item = this.item[name];
         if (item?.type === 'date') {
             return {
@@ -426,6 +465,8 @@ class Search {
                     return {name: String(option), value: option};
                 });
                 control.setValue(selected, null, notify);
+                // The box writes its hidden input a tick later, too late for a search sent right away
+                this.#field(name).val(selected.map(option => option.value).join(','));
                 notifiedByControl = notify;
             } else {
                 this.#field(name).val(normalized);
@@ -465,7 +506,7 @@ class Search {
             return this;
         }
 
-        const name = nameOrValues;
+        const name = this.#own(nameOrValues);
         const item = this.item[name];
         if (item?.type === 'date') {
             const startName = item.name.replace('between', 'betweenStart');
@@ -520,6 +561,7 @@ class Search {
         } catch (error) {
             util.debug('Search control destroy skipped: ' + name, '#ff4f33');
         }
+        util.releaseWidget(control);
         delete this.controls[name];
     }
 

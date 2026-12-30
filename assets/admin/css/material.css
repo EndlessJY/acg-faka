@@ -21,6 +21,29 @@
  * ============================================================= */
 html { background-color: var(--md-bg); }
 
+/* Type: the operating system's own UI faces (nothing to download), chosen per page language so Han characters get
+ * the right regional glyphs and Latin text keeps the platform face. Read by body/#kt_body here and by mobile.css. */
+:root {
+  --md-font-latin: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+  --md-font-emoji: "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --md-font: var(--md-font-latin), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif, var(--md-font-emoji);
+}
+:root:lang(zh) {
+  --md-font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", var(--md-font-latin), sans-serif, var(--md-font-emoji);
+}
+:root:lang(zh-TW),
+:root:lang(zh-HK),
+:root:lang(zh-MO),
+:root:lang(zh-Hant) {
+  --md-font: "PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", var(--md-font-latin), sans-serif, var(--md-font-emoji);
+}
+:root:lang(ja) {
+  --md-font: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", var(--md-font-latin), sans-serif, var(--md-font-emoji);
+}
+:root:lang(ko) {
+  --md-font: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", var(--md-font-latin), sans-serif, var(--md-font-emoji);
+}
+
 #kt_body {
   font-family: var(--md-font);
   background-color: var(--md-bg);
@@ -121,6 +144,17 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
 
 /* On dark, shadows are near-invisible → add a hairline to define the surface. */
 :root[data-theme="dark"] .card { border: 1px solid var(--md-divider); }
+
+/* Metronic frosts these surfaces with backdrop-filter: blur(20px). Here they are opaque (cards, header, sidebar) or
+ * sit on the flat canvas (page header), so the blur never shows, yet the GPU still re-blurs what is behind them
+ * every frame while scrolling (DrawFrame ~48 ms → ~4 ms without it). */
+:root[data-theme] .card,
+:root[data-theme] #kt_header.header,
+:root[data-theme] #kt_aside.aside,
+:root[data-theme] #kt_toolbar.md-page-header {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 
 /* ============================================================= *
  * 3. Sidebar / aside + menu
@@ -277,6 +311,9 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
 [data-kt-aside-minimize="on"] #kt_aside:not(:hover) .aside-logo { justify-content: center; padding: 0; }
 /* smooth width transition for collapse + hover-expand */
 :root[data-theme] #kt_aside.aside { transition: width var(--md-dur) var(--md-ease), box-shadow var(--md-dur) var(--md-ease); }
+/* only the fixed sidebar animates; the content column takes its new padding in a single layout instead of
+ * re-flowing the whole page every frame (Metronic eases .wrapper padding-left over 300ms) */
+:root[data-theme] #kt_wrapper { transition: none; }
 /* collapsed rail width — explicit + robust (id-specificity so it wins the cascade) */
 .aside-fixed[data-kt-aside-minimize="on"] #kt_aside.aside:not(:hover) { width: 75px !important; }
 /* hovering the collapsed rail re-expands it (floats over content) — pure CSS, no JS */
@@ -905,8 +942,9 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
   margin-left: auto !important;
   margin-right: auto !important;
 }
-/* center the whole page: toolbar title+tabs match the centered card (config pages only) */
-:root[data-theme] #kt_content:has(.md-settings) #kt_toolbar_container {
+/* center the whole page: toolbar title+tabs match the centered card (config pages only).
+   :has() 只认直接子元素：写成后代选择器时，内容区任何一次 DOM 变动都会让整个 #kt_content 重算样式 */
+:root[data-theme] #kt_content:has(> #kt_post > .md-settings) #kt_toolbar_container {
   max-width: 1080px !important;
   margin-left: auto !important;
   margin-right: auto !important;
@@ -1892,7 +1930,7 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
   padding-right: 3px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
   scrollbar-color: var(--md-outline) transparent; scrollbar-width: thin;
 }
-:root[data-theme] .md-ticket-context-card { overflow: hidden; }
+:root[data-theme] .md-ticket-context-card { flex: 0 0 auto; overflow: hidden; }
 :root[data-theme] .md-ticket-context-card > header {
   display: flex; align-items: center; justify-content: space-between; min-height: 43px; padding: 9px 12px;
   border-bottom: 1px solid var(--md-divider); color: var(--md-on-surface-med);
@@ -2250,6 +2288,39 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
   word-break: break-all;
   min-width: 200px;
   max-width: min(340px, 100%);
+}
+/* Text columns give way first when a table is full, down to one character per line. These floors stop that */
+@media (min-width: 992px) {
+  :root[data-theme] .bootstrap-table .md-commodity-cell { min-width: 210px; }
+  :root[data-theme] .bootstrap-table .md-commodity-cell--sm { min-width: 190px; }
+  :root[data-theme] .bootstrap-table .md-copyable-cell:not(.md-copyable-cell--clamp) .md-copyable-cell__value { max-width: 320px; overflow-wrap: break-word; }
+  :root[data-theme] #recharge-order-table .md-copyable-cell .md-copyable-cell__value { min-width: 74px; overflow-wrap: anywhere; }
+  :root[data-theme] #manage-table th[data-field="type"] { min-width: 78px; }
+  :root[data-theme] #pay-plugin-table th[data-field="author"] { min-width: 96px; }
+  :root[data-theme] #pay-table th[data-field="pay_config"] { min-width: 100px; }
+  :root[data-theme] #coupon-table th[data-field="note"] { min-width: 104px; }
+  :root[data-theme] :is(#manage-table, #pay-table, #recharge-order-table) th[data-field$="_time"],
+  :root[data-theme] #plugin-table th[data-field="author"] { min-width: 108px; }
+  :root[data-theme] #manage-table th[data-field="note"],
+  :root[data-theme] #price-template-table th[data-field="name"] { min-width: 116px; }
+  :root[data-theme] #cash-table th[data-field="message"] { min-width: 128px; }
+  :root[data-theme] #lang-table th:is([data-field="source"], [data-field="text"]),
+  :root[data-theme] #manage-log-table th[data-field="content"],
+  :root[data-theme] #pay-plugin-table th[data-field="info.description"] { min-width: clamp(160px, 11.2vw, 220px); }
+  :root[data-theme] #pay-plugin-table th[data-field="options"] { min-width: 242px; }
+  :root[data-theme] #plugin-table th[data-field="DESCRIPTION"] { min-width: clamp(240px, 17vw, 320px); }
+  :root[data-theme] :is(#plugin-table, #dev-plugin-table) th[data-field="description"] { min-width: 260px; }
+}
+/* What the floors take, the gaps between the columns give back, so that the buttons at the end are not pushed out of sight */
+@media (min-width: 992px) and (max-width: 1999.98px) {
+  :root[data-theme] :is(#commodity-table, #order-table, #card-table, #coupon-table, #recharge-order-table, #cash-table, #price-template-table, #pay-table, #pay-plugin-table, #plugin-table, #dev-plugin-table) :is(td:not(:first-child, :last-child), th:not(:first-child, :last-child) .th-inner) { padding-inline: 10px !important; }
+}
+/* Member levels: the two cards end where the title and every other page end */
+@media (min-width: 992px) {
+  :root[data-theme] #kt_content_container > .row:has(> .card #user-group) {
+    display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 20px; margin-inline: 0;
+  }
+  :root[data-theme] #kt_content_container > .row:has(> .card #user-group) > .card { width: auto; max-width: none; margin-inline: 0 !important; }
 }
 :root[data-theme] .md-user-cell--copyable .md-user-cell__text { max-width: 100%; }
 :root[data-theme] .md-user-cell__name-row {
@@ -3202,7 +3273,6 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
   :root[data-theme] .dash-todo { order: 3; }
   :root[data-theme] .dash-trend { order: 4; }
   :root[data-theme] .dash-data { order: 5; }
-  :root[data-theme] .dash-account { order: 6; }
 }
 
 /* --- 卡片 --- */
@@ -3481,7 +3551,7 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
 :root[data-theme] .dash-bars__icon.is-blank { background: transparent; }
 :root[data-theme] .dash-bars__label { overflow: hidden; color: var(--dash-ink); text-overflow: ellipsis; }
 :root[data-theme] .dash-bars .dash-bars__meta > td { padding: 0 0 8px 30px; color: var(--dash-ink-3); font-size: 12px; line-height: 16px; white-space: normal; }
-:root[data-theme] .dash-bars .dash-bars__group:has(> .dash-bars__meta) > .dash-bars__row > * { padding-bottom: 4px; }
+:root[data-theme] .dash-bars .dash-bars__group:has(> .dash-bars__meta) > .dash-bars__row > :is(th, td) { padding-bottom: 4px; }
 :root[data-theme] .dash-bars .dash-bars__more > tr > td { padding: 2px 0 6px 24px; }
 :root[data-theme] .dash-bars__toggle {
   display: inline-flex;
@@ -3591,7 +3661,6 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
 /* --- 官方公告：固定在左栏最上方（手机上是第一张卡片）。标题 HTML 来自商店接口，保留其文字颜色，只重做容器 --- */
 :root[data-theme] .dash-news__title { display: flex; align-items: center; gap: 8px; }
 :root[data-theme] .dash-news__title > .material-icons-outlined { color: var(--dash-accent); font-size: 20px; }
-:root[data-theme] .dash-news__toggle { display: none; }
 :root[data-theme] .dash-news__list { display: grid; margin: -8px -12px -12px; }
 :root[data-theme] .dash-news__item {
   position: relative;
@@ -3629,29 +3698,107 @@ html[data-theme-pref="auto"]  #md-theme-toggle .md-ico-auto { display: inline-bl
   :root[data-theme] .dash-news__item:nth-child(2)::before { opacity: 0; }
 }
 
-/* --- 登录信息 --- */
-:root[data-theme] .dash-account__who { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--dash-line); }
-:root[data-theme] .dash-account__avatar { flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--dash-fill); object-fit: cover; }
-:root[data-theme] .dash-account__id { display: flex; flex-direction: column; min-width: 0; }
-:root[data-theme] .dash-account__name { overflow: hidden; color: var(--dash-ink); font-size: 14px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
-:root[data-theme] .dash-account__email { overflow: hidden; color: var(--dash-ink-3); font-size: 12.5px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
-:root[data-theme] .dash-account__list { margin: 0; }
-:root[data-theme] .dash-account__row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: 12.5px; line-height: 20px; }
-:root[data-theme] .dash-account__row > dt { margin: 0; color: var(--dash-ink-3); font-weight: 400; white-space: nowrap; }
-:root[data-theme] .dash-account__row > dd { margin: 0; color: var(--dash-ink-2); font-weight: 500; text-align: right; overflow-wrap: anywhere; }
-:root[data-theme] .dash-account__row small { display: block; color: var(--dash-ink-3); font-size: 11.5px; font-weight: 400; line-height: 18px; }
-:root[data-theme] .dash-account__muted { color: var(--dash-ink-3) !important; font-weight: 400 !important; }
-/* 单列布局里账户卡片横向铺开；左栏里保持竖排。卡片不能用自己的容器查询改自己，所以按整页容器的单列区间判断 */
-@container dash (min-width: 660px) and (max-width: 1079.98px) {
-  :root[data-theme] .dash-account { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 40px; }
-  :root[data-theme] .dash-account__who { margin: 0; padding: 0; border: 0; }
-  :root[data-theme] .dash-account__list { display: flex; gap: 40px; }
-  :root[data-theme] .dash-account__row { flex-direction: column; gap: 0; }
-  :root[data-theme] .dash-account__row > dd { text-align: left; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme] .dash-skel { animation: none; }
   :root[data-theme] :is(.dash-seg__btn, .dash-trend__tab-label, .dash-trend__tab-value, .dash-trend__stage, .dash-data__body, .dash-bars__fill, .dash-todo__row, .dash-news__item) { transition: none; }
   :root[data-theme] .dash-trend__tab::after { transition: none; }
 }
+
+/* ============================================================= *
+ * Smoothness: no invisible GPU work, calmer motion on request
+ * ============================================================= */
+/* Sticky action column on a sideways-scrolling table: the cell surface is 94% opaque, so the 14px blur behind it was
+ * all but invisible while each sticky cell paid for its own backdrop pass on every scroll frame. Opaque and unblurred. */
+:root[data-theme] #kt_body .bootstrap-table .fixed-table-body.is-overflowing:not(.is-scrolled-end) .action-col {
+  --md-sticky-surface: var(--acg-component-surface, var(--md-surface));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* Orders: a row with two buttons in its first fixed column stacks them, so the column stays one button wide */
+:root[data-theme] #order-table td.action-col--3 { white-space: normal; }
+:root[data-theme] #order-table td.action-col--3 .a-badge-glass { white-space: nowrap; }
+/* The edge of the fixed columns: cells with collapsed borders paint no outer shadow, so a strip beside the first one draws it */
+:root[data-theme] #kt_body .bootstrap-table .fixed-table-body.is-overflowing:not(.is-scrolled-end, .is-actions-wide) .action-col:not(.action-col + .action-col)::before {
+  content: "";
+  position: absolute;
+  inset: 0 100% -1px auto;
+  width: 12px;
+  background: linear-gradient(to left, rgba(15, 23, 42, .085), rgba(15, 23, 42, .03) 45%, transparent);
+  pointer-events: none;
+}
+:root[data-theme="dark"] #kt_body .bootstrap-table .fixed-table-body.is-overflowing:not(.is-scrolled-end, .is-actions-wide) .action-col:not(.action-col + .action-col)::before {
+  background: linear-gradient(to left, rgba(0, 0, 0, .4), rgba(0, 0, 0, .14) 45%, transparent);
+}
+:root[data-theme] #kt_body .bootstrap-table .fixed-table-body.is-overflowing thead th.action-col::before {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 70%);
+  mask-image: linear-gradient(to bottom, transparent, #000 70%);
+}
+
+/* While the rows are placeholders, or there are none, the header has nothing to stay beside */
+:root[data-theme] #kt_body .bootstrap-table:is(.is-skeleton, :has(tr.no-records-found)) .action-col { position: static; box-shadow: none !important; }
+:root[data-theme] #kt_body .bootstrap-table:is(.is-skeleton, :has(tr.no-records-found)) .action-col::before { content: none !important; }
+
+/* Page changes: old and new content cross-fade quietly (pjax viewTransition, switched on in global.js; skipped under
+ * reduced motion). The shell is identical in both frames, so only the content area visibly changes. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 150ms;
+  animation-timing-function: cubic-bezier(.2, 0, 0, 1);
+}
+
+/* Reduced motion on the desktop shell: state changes land at once instead of easing. Loaders, skeletons and dialogs
+ * keep their own opacity-only versions (component.css), so progress stays visible. */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme][data-admin-layout="desktop"] *,
+  :root[data-theme][data-admin-layout="desktop"] *::before,
+  :root[data-theme][data-admin-layout="desktop"] *::after {
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+  :root[data-theme] .menu-item .menu-link.active::before { animation: none; }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) { animation: none !important; }
+}
+
+/* 已设置的密钥：标题浮起，框里写明「已设置」；原文要按「查看」再输一次登录密码才显示 */
+:root[data-theme]:not([data-admin-layout="mobile"]) .component-content:has(> .form-secret-view) { position: relative; }
+:root[data-theme]:not([data-admin-layout="mobile"]) .component-content:has(> .form-secret-view) > .layui-input { padding-right: 68px; }
+:root[data-theme]:not([data-admin-layout="mobile"]) .component-content:has(> .form-secret-view) > :is(.layui-input, .layui-textarea)::placeholder { color: var(--md-on-surface-med); }
+:root[data-theme]:not([data-admin-layout="mobile"]) .mui-float:has(> .component-content > .form-secret-view) > .layui-form-label { transform: translateY(-18px) scale(.75); }
+:root[data-theme]:not([data-admin-layout="mobile"]) .form-secret-view {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--md-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 26px;
+  cursor: pointer;
+  transition: background-color .15s ease;
+}
+:root[data-theme]:not([data-admin-layout="mobile"]) .form-secret-view:hover { background: rgba(var(--md-primary-rgb), .1); }
+:root[data-theme]:not([data-admin-layout="mobile"]) .form-secret-view:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+
+/* 手机版外壳与手机专用区块在电脑版一律隐藏。mobile/base.css 开头有同样几条；宽屏时 ready.js 让手机版样式整份不参与样式计算，
+ * 所以这里留一份（两份要一起改） */
+.admin-mobile-shell,
+.admin-mobile-heading,
+.admin-mobile-view,
+.admin-mobile-appbar,
+.admin-mobile-context-tabs,
+.admin-mobile-bottom-nav,
+.admin-mobile-restore,
+.admin-mobile-card-list { display: none; }
+.admin-mobile-only-section,
+.admin-mobile-settings-section-title,
+.admin-mobile-settings-help,
+.admin-mobile-settings-details { display: none; }
+.admin-mobile-operation-only { display: none !important; }

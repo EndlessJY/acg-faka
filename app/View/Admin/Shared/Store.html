@@ -18,57 +18,37 @@
         line-height: 1;
     }
 
-    @media (max-width: 991.98px) {
-        html[data-admin-layout="mobile"] .md-store-sync-log-layer .log-textarea {
-            box-sizing: border-box;
-            min-height: 100%;
-            border-radius: 16px;
-            padding: 14px !important;
-            background: var(--admin-mobile-surface-2);
-            color: var(--admin-mobile-text) !important;
-            font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            resize: none;
-        }
+    .md-store-sync-log-layer .sync-remote-progress:not(:empty) {
+        display: inline-block;
+        margin-left: 8px;
+        border-radius: 999px;
+        padding: 0 8px;
+        background: rgba(var(--md-primary-rgb), .12);
+        color: var(--md-primary);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+        line-height: 20px;
+        vertical-align: 1px;
+    }
 
-        html[data-admin-layout="mobile"] .layui-layer.md-store-sync-log-layer .layui-layer-btn {
-            grid-template-columns: 1fr 1fr;
-        }
+    .md-sync-resume {
+        line-height: 1.8;
+        font-variant-numeric: tabular-nums;
+    }
 
-        html[data-admin-layout="mobile"] .layui-layer.md-store-sync-log-layer .layui-layer-btn .layui-layer-btn0 {
-            grid-column: 1 / -1;
-            grid-row: 1;
-        }
+    .md-sync-resume__hint {
+        margin-top: 8px;
+        text-wrap: balance;
+    }
 
-        html[data-admin-layout="mobile"] .layui-layer.md-store-sync-log-layer .layui-layer-btn .layui-layer-btn1 {
-            grid-column: 1;
-            grid-row: 2;
-        }
-
-        html[data-admin-layout="mobile"] .layui-layer.md-store-sync-log-layer .layui-layer-btn .layui-layer-btn2 {
-            display: grid;
-            height: 52px;
-            grid-column: 2;
-            grid-row: 2;
-            place-items: center;
-            border: 0;
-            border-radius: 16px;
-            background: var(--admin-mobile-surface-2);
-            color: var(--admin-mobile-text);
-            font-weight: 750;
-        }
-
-        html[data-admin-layout="mobile"] .layui-layer.md-store-import-log-layer .layui-layer-btn {
-            grid-template-columns: 1fr;
-        }
-
-        html[data-admin-layout="mobile"] .layui-layer.md-store-import-log-layer .layui-layer-btn .layui-layer-btn0,
-        html[data-admin-layout="mobile"] .layui-layer.md-store-import-log-layer .layui-layer-btn .layui-layer-btn1 {
-            grid-column: 1 / -1 !important;
-        }
-
-        html[data-admin-layout="mobile"] .layui-layer.md-store-import-log-layer:not(.has-failed-import-retry) .layui-layer-btn .layui-layer-btn1 {
-            grid-row: 1 !important;
-        }
+    :root[data-theme] .swal2-actions .swal2-deny.swal2-styled.md-sync-restart {
+        border: 1px solid rgba(var(--md-primary-rgb), .5);
+        border-radius: var(--md-radius);
+        background: transparent !important;
+        box-shadow: none;
+        color: var(--md-primary) !important;
+        font-weight: 500;
     }
 </style>
 <!--begin::Content-->
@@ -85,7 +65,7 @@
                 <!--begin::Header-->
                 <div class="card-header border-0">
                     <div class="card-toolbar">
-                        <button type="button" class="btn btn-sm btn-light-success btn-import-tasks me-3" hidden>
+                        <button type="button" class="btn btn-sm btn-light-success btn-import-tasks me-3" data-admin-mobile-label="#{t('入库任务')}" hidden>
                             <i class="fa-duotone fa-regular fa-list-check"></i>
                             #{t("入库任务")}
                             <span class="badge ms-1 import-task-count">0</span>
@@ -107,5 +87,5 @@
 </div>
 <!--end::Content-->
 
-#{ready("/assets/admin/controller/shared/store.js?rev=1158-factory-base")}
+#{ready("/assets/admin/controller/shared/store.js?rev=ios27-15")}
 #{include file="../Footer.html"}

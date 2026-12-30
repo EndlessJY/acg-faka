@@ -4,6 +4,8 @@
     const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
     })[c]);
+    //放进 [data-sku="…"] 选择器的文字
+    const inSelector = (v) => String(v).replace(/["\\]/g, '\\$&');
     let _price = 0, _available = false;
     //抢购结束后付款区被收起，切换SKU重新查库存时不能把它又打开
     let _seckillEnded = false;
@@ -24,7 +26,7 @@
         //获取SKU
         if (!util.isEmptyOrNotJson(_item?.config?.sku)) {
             for (const name in _item?.config?.sku) {
-                const $sku = $(`.switch-sku[data-sku="${name}"].is-primary`);
+                const $sku = $(`.switch-sku[data-sku="${inSelector(name)}"].is-primary`);
                 post["sku"] = post["sku"] || {};
                 post["sku"][name] = $sku.data("value");
             }
@@ -124,7 +126,7 @@
     function _SwitchSku() {
         if (!util.isEmptyOrNotJson(_item?.config?.sku)) {
             for (const name in _item?.config?.sku) {
-                const $sku = $(`.switch-sku[data-sku="${name}"]`);
+                const $sku = $(`.switch-sku[data-sku="${inSelector(name)}"]`);
                 $sku.click(function () {
                     $sku.removeClass("is-primary");
                     $(this).addClass("is-primary");
@@ -342,11 +344,98 @@
         return true;
     }
 
+    const checkoutKey = 'acg:pending-checkout';
+    let checking = false;
+
+    function _ForgetCheckout() {
+        try {
+            sessionStorage.removeItem(checkoutKey);
+        } catch (e) {}
+    }
+
+    // Written by the query / purchase-record page. It lives in localStorage because after a cross-site
+    // round trip Chrome's back/forward cache hands this page its own stale fork of sessionStorage.
+    function _CheckoutDone(tradeNo) {
+        try {
+            const at = JSON.parse(localStorage.getItem('acg:checkout-done'))?.[tradeNo], age = Date.now() - at;
+            return Number.isSafeInteger(at) && age >= 0 && age < 600000;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function _RememberCheckout({tradeNo, resume}) {
+        if (!['guest', 'member'].includes(resume) || typeof tradeNo !== 'string' || !/^\d{18}$/.test(tradeNo)) return;
+        try {
+            const started = Date.now();
+            history.replaceState({...history.state, acgCheckout: started}, '');
+            sessionStorage.setItem(checkoutKey, JSON.stringify({tradeNo, resume, started, attempts: 0}));
+        } catch (e) {}
+    }
+
+    function _PendingCheckout() {
+        try {
+            const order = JSON.parse(sessionStorage.getItem(checkoutKey));
+            if (!order || !Number.isSafeInteger(order.started)) return;
+            if (Date.now() - order.started >= 600000 || Date.now() < order.started) {
+                _ForgetCheckout();
+                return;
+            }
+            if (order.started !== history.state?.acgCheckout || typeof order.tradeNo !== 'string') return;
+            if (/^\d{18}$/.test(order.tradeNo) && ['guest', 'member'].includes(order.resume)) {
+                if (!_CheckoutDone(order.tradeNo)) return order;
+                _ForgetCheckout();
+            }
+        } catch (e) {}
+    }
+
+    function _ResumeCheckout() {
+        if (checking || document.hidden || !$cashPay[0]?.isConnected) return;
+        const order = _PendingCheckout();
+        if (!order || !Number.isInteger(order.attempts) || order.attempts < 0 || order.attempts >= 5) return;
+        order.attempts++;
+        try {
+            sessionStorage.setItem(checkoutKey, JSON.stringify(order));
+        } catch (e) {
+            return;
+        }
+        checking = true;
+        const finish = res => {
+            checking = false;
+            if (_PendingCheckout()?.tradeNo !== order.tradeNo || !$cashPay[0]?.isConnected) return;
+            if (res?.data?.trade_no === order.tradeNo && Number(res.data.status) === 1) {
+                _ForgetCheckout();
+                const path = order.resume === 'guest' ? '/user/index/query' : '/user/personal/purchaseRecord';
+                window.location.replace(path + '?tradeNo=' + order.tradeNo);
+            } else if (order.attempts >= 5) {
+                _ForgetCheckout();
+            } else if (!document.hidden) {
+                checking = true;
+                setTimeout(() => {
+                    checking = false;
+                    if (_PendingCheckout()?.tradeNo === order.tradeNo) _ResumeCheckout();
+                }, 1000 * 2 ** (order.attempts - 1));
+            }
+        };
+        util.post({
+            url: '/user/api/order/state', data: {tradeNo: order.tradeNo}, loader: false,
+            done: finish, error: () => finish(), fail: () => finish()
+        });
+    }
+
+    $(window).off('pageshow.checkout').on('pageshow.checkout', _ResumeCheckout);
+    $(document).off('visibilitychange.checkout').on('visibilitychange.checkout', _ResumeCheckout);
+    _ResumeCheckout();
+
     function _SetPayList() {
         const $payList = $(`.pay-list`);
         util.post({
             url: `/user/api/index/pay?itemId=${_item.id}`,
             done: res => {
+                if (!res.data?.length) {
+                    $payList.html(`<p style="margin:0;opacity:.72;">${i18n('暂无可用的支付方式')}</p>`);
+                    return;
+                }
                 res.data.forEach(item => {
                     const limit = _PayLimit(item), name = esc(i18n(item.name)), long = _PayLong(i18n(item.name)) ? ' acg-pay-long' : '';
                     limit && (_payLimits[String(item.id)] = limit);
@@ -374,6 +463,7 @@
 
             let post = _getPostData();
             post["pay_id"] = $(this).data("id");
+            _ForgetCheckout();
             util.post("/user/api/order/trade", post, res => {
                 if (post["pay_id"] == 1) {
                     //余额购买，直接反馈
@@ -387,6 +477,7 @@
                     return;
                 }
 
+                _RememberCheckout(res.data);
                 window.location.href = res.data.url;
             }, error => {
                 message.error(error.msg);

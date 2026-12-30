@@ -1,0 +1,14 @@
+# Public repository security boundary (ops-acgfaka-symlink-mounts-and-public-repo-boundary)
+# Never commit runtime secrets, payment plugins, installed plugins, or private boost scripts
+/assets/cache/hkai-sales-boost.js
+/config/database.php
+/config/store.php
+/config/terms
+/runtime/*
+!/runtime/.gitkeep
+/app/Pay/*/
+/app/Plugin/*/
+*.bak
+*.bak.*
+*.bak-*
+*.orig

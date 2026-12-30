@@ -17,11 +17,11 @@ use Kernel\Exception\ViewException;
 class Config extends Manage
 {
     private array $TOOLBAR = [
-        ["name" => '🤡 基本设置', "url" => "/admin/config/index"],
-        ["name" => "👹 短信设置", "url" => "/admin/config/sms"],
-        ["name" => "👺 邮箱设置", "url" => "/admin/config/email"],
-        ["name" => "🛡️ 其他设置", "url" => "/admin/config/other"],
-        ["name" => "🔐 安全设置", "url" => "/admin/config/security"],
+        ["icon" => "🤡", "name" => "基本设置", "url" => "/admin/config/index"],
+        ["icon" => "👹", "name" => "短信设置", "url" => "/admin/config/sms"],
+        ["icon" => "👺", "name" => "邮箱设置", "url" => "/admin/config/email"],
+        ["icon" => "🛡️", "name" => "其他设置", "url" => "/admin/config/other"],
+        ["icon" => "🔐", "name" => "安全设置", "url" => "/admin/config/security"],
     ];
 
     public function __construct()
@@ -38,7 +38,8 @@ class Config extends Manage
             $modes[$i] = $modes[$i] . " - " . ($ip ?: "此模式不适用");
         }
 
-        $themes = Theme::getThemes();
+        //页面只放下拉框和更新提示要用的几项；每个模板的设置表单与已保存的设置在打开它的设置时再取（/admin/api/plugin/getThemeConfig）
+        $themes = Theme::getSummaries();
         $cacheFile = BASE_PATH . "/runtime/plugin/store.cache";
 
         if (file_exists($cacheFile)) {
@@ -74,7 +75,31 @@ class Config extends Manage
             "themes" => $themes,
             "themes_json" => is_string($themesJson) ? $themesJson : '[]',
             "user_center_mobile_theme" => \App\Model\Config::get("user_center_mobile_theme") ?: "0",
+            "overview" => $this->overview(),
         ]);
+    }
+
+    /**
+     * What the phone's list of settings shows beside the sections of the other pages: names and states only, never a secret.
+     */
+    private function overview(): array
+    {
+        $read = static function (string $key): array {
+            $stored = json_decode((string)\App\Model\Config::get($key), true);
+            return is_array($stored) ? $stored : [];
+        };
+        $sms = $read("sms_config");
+        $email = $read("email_config");
+        $platform = (int)($sms['platform'] ?? 0);
+        $credentials = [['accessKeyId', 'accessKeySecret'], ['tencentSecretId', 'tencentSecretKey'], ['dxbao_username', 'dxbao_password']][$platform] ?? [];
+        $ready = $credentials !== [] && array_filter($credentials, static fn(string $key): bool => empty($sms[$key])) === [];
+
+        return [
+            "sms" => $ready ? (string)$platform : "",
+            "email" => empty($email['password']) ? "" : (string)($email['username'] ?? ''),
+            "entrance" => \App\Model\Config::get("admin_entrance") ? "1" : "0",
+            "ip" => Client::HEADERS[Client::getClientMode()] ?? "",
+        ];
     }
 
     public function sms(): string

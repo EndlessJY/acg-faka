@@ -6,6 +6,8 @@ namespace App\Controller\User\Api;
 
 use App\Consts\Hook;
 use App\Controller\Base\API\User;
+use App\Entity\CustomPrice;
+use App\Entity\PriceFor;
 use App\Entity\Query\Get;
 use App\Interceptor\UserVisitor;
 use App\Interceptor\Waf;
@@ -15,6 +17,7 @@ use App\Model\Config;
 use App\Model\Order;
 use App\Model\Pay;
 use App\Model\UserCommodity;
+use App\Model\UserGroup;
 use App\Service\Query;
 use App\Service\Shared;
 use App\Service\Shop;
@@ -127,9 +130,34 @@ class Index extends User
             $commodity = $commodity->whereIn("owner", \App\Util\Merchant::displayOwners());
         }
 
+        $user = $this->getUser();
+        $userGroup = $this->getUserGroup();
+        //本站、当前会员等级可见的分类（推荐是伪分类，不进 SQL）
+        $cates = [];
+        $categoryIds = [];
+        foreach ($this->shop->getCategory($userGroup) as $cate) {
+            $cates[] = (string)$cate['id'];
+            if (is_numeric($cate['id'])) {
+                $categoryIds[] = (int)$cate['id'];
+            }
+        }
+
+        //不可见分类、隐藏商品必须在分页前剔除：分页后再剔会让某页不满甚至整页为空，total 也偏大（#1222）
+        $shownHidden = $this->shownHiddenCommodityIds($userGroup);
+        $commodity = $commodity
+            ->whereIn("category_id", $categoryIds)
+            ->where(function (Builder $builder) use ($shownHidden) {
+                $builder->where("hide", "<>", 1);
+                if ($shownHidden) {
+                    $builder->orWhereIn("id", $shownHidden);
+                }
+            });
+
         $commodity = $commodity
             ->where("status", 1)
+            //sort 常有大量同值，只按 sort 排时 LIMIT/OFFSET 翻页会重复、漏读，补 id 固定次序（与后台列表一致）
             ->orderBy("sort", "asc")
+            ->orderBy("id", "asc")
             ->select([
                 'id', 'name', 'cover',
                 'status', 'delivery_way', 'price',
@@ -156,16 +184,6 @@ class Index extends User
             $data = $commodity->toArray()['data'];
         }
 
-
-        $user = $this->getUser();
-        $userGroup = $this->getUserGroup();
-        //取得分类
-        $category = $this->shop->getCategory($userGroup);
-        $cates = [];
-        foreach ($category as $cate) {
-            $cates[] = (string)$cate['id'];
-        }
-
         //最终的商品数据遍历
         foreach ($data as $key => $val) {
             try {
@@ -176,7 +194,7 @@ class Index extends User
                 Log::inst()->error("商品[{$val['id']}]会员等级配置解析失败，已按默认处理：" . $e->getMessage());
             }
             if (!in_array((string)$val['category_id'], $cates) || $val['hide'] == 1 && (!$parseGroupConfig || !isset($parseGroupConfig['show']) || $parseGroupConfig['show'] != 1)) {
-                //隐藏商品
+                //隐藏商品（查询时已按同一规则过滤，这里只是兜底）
                 unset($data[$key]);
                 continue;
             }
@@ -192,7 +210,7 @@ class Index extends User
             //如果登录后，则自动计算登录后的价格
             if ($user) {
                 try {
-                    $tradeAmount = $this->order->valuation(commodity: $commodity[$key], group: $userGroup);
+                    $tradeAmount = $this->order->valuation(commodity: $commodity[$key], group: $userGroup, for: PriceFor::buyer($user));
                     $data[$key]['price'] = $tradeAmount;
                     $data[$key]['user_price'] = $tradeAmount;
                 } catch (\Throwable $e) {
@@ -259,6 +277,32 @@ class Index extends User
         $json = $this->json(200, "success", $data);
         $json['total'] = $total;
         return $json;
+    }
+
+    /**
+     * 设了隐藏、但对当前会员等级单独放行（等级配置 show=1）的商品 ID
+     * @param UserGroup|null $group
+     * @return int[]
+     */
+    private function shownHiddenCommodityIds(?UserGroup $group): array
+    {
+        if (!$group) {
+            return [];
+        }
+
+        $ids = [];
+        foreach (Commodity::query()->where("hide", 1)->where("status", 1)->get(["id", "level_price"]) as $item) {
+            try {
+                $config = Commodity::parseGroupConfig($item->level_price, $group);
+            } catch (\Throwable) {
+                //等级配置损坏按没放行处理，与列表遍历的兜底口径一致
+                continue;
+            }
+            if ($config && isset($config['show']) && $config['show'] == 1) {
+                $ids[] = (int)$item->id;
+            }
+        }
+        return $ids;
     }
 
     /**
@@ -406,10 +450,12 @@ class Index extends User
                 sku: (array)$this->request->post("sku"),
                 cardId: (int)$this->request->post("card_id"),
                 coupon: $coupon,
-                group: $this->getUserGroup()
+                group: $this->getUserGroup(),
+                for: PriceFor::buyer($this->getUser())
             );
         } catch (JSONException $e) {
-            foreach ($trialKeys as $key => $limit) {
+            //专属价不收券，是查券码之前就拒的，试不出券码，不计数
+            foreach ($e->getMessage() === CustomPrice::COUPON_REFUSED ? [] : $trialKeys as $key => $limit) {
                 Throttle::tooMany($key, $limit, 600);
             }
             throw $e;
@@ -498,6 +544,7 @@ class Index extends User
         $pay = Pay::query()->orderBy("sort", "asc")->where("commodity", 1)->whereRaw($let)
             ->get(array_merge(['id', 'name', 'icon', 'handle'], \App\Util\PayLimit::LIST_COLUMNS))->toArray();
 
+        $pay = \App\Util\PayConfig::available($pay);
         hook(Hook::USER_API_INDEX_PAY_LIST, $pay);
         $pay = \App\Util\PayLimit::present($pay);
         //支付方式名是站长自定义的动态文案，出口统一走 dyn 翻译（与后台支付接口列表口径一致）

@@ -1,0 +1,35 @@
+# HKAIEmby derived image pinned to upstream 3.9.2
+# Persists all non-sensitive core, asset, and SEO customizations in the image layer
+# so container recreation (`docker compose up -d --force-recreate`) never loses custom code,
+# while avoiding file-level bind mounts that would silently shadow future upstream releases.
+FROM ghcr.io/lizhipay/acg-faka:3.9.2
+
+COPY app/Service/Bind/Order.php /var/www/html/app/Service/Bind/Order.php
+COPY app/View/Admin/Config/Setting.html /var/www/html/app/View/Admin/Config/Setting.html
+COPY app/Controller/Admin/Api/Config.php /var/www/html/app/Controller/Admin/Api/Config.php
+COPY app/View/User/Helper.php /var/www/html/app/View/User/Helper.php
+COPY assets/user/controller/index/index.js /var/www/html/assets/user/controller/index/index.js
+COPY assets/user/controller/index/item.js /var/www/html/assets/user/controller/index/item.js
+COPY assets/user/css/index.css /var/www/html/assets/user/css/index.css
+COPY assets/user/css/_index.css /var/www/html/assets/user/css/_index.css
+COPY assets/img/ /var/www/html/assets/img/
+COPY robots.txt sitemap.xml BingSiteAuth.xml 7f4c9a2e8b1d6f3a9e5c2b8d4a7f1e6c.txt /var/www/html/
+COPY favicon.ico /usr/local/share/acg-faka/favicon.ico
+COPY app/View/User/Theme/ /opt/acg-skel/themes/
+COPY docker/upgrade-3.9.2-migrate.php /usr/local/share/acg-faka/upgrade-3.9.2-migrate.php
+
+RUN chown -R www-data:www-data \
+    /var/www/html/app/Service/Bind/Order.php \
+    /var/www/html/app/View/Admin/Config/Setting.html \
+    /var/www/html/app/Controller/Admin/Api/Config.php \
+    /var/www/html/app/View/User/Helper.php \
+    /var/www/html/assets/user \
+    /var/www/html/assets/img \
+    /var/www/html/robots.txt \
+    /var/www/html/sitemap.xml \
+    /var/www/html/BingSiteAuth.xml \
+    /var/www/html/7f4c9a2e8b1d6f3a9e5c2b8d4a7f1e6c.txt \
+    /opt/acg-skel/themes \
+    /usr/local/share/acg-faka/upgrade-3.9.2-migrate.php \
+    && test -L /var/www/html/favicon.ico \
+    && test -L /var/www/html/app/View/User/Theme

@@ -6,7 +6,11 @@ namespace App\Service\Bind;
 use App\Entity\Query\Delete;
 use App\Entity\Query\Get;
 use App\Entity\Query\Save;
+use App\Util\Sku;
+use Illuminate\Container\Container;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Pagination\Paginator;
 use Kernel\Container\Di;
 use Kernel\Exception\JSONException;
 use Kernel\Exception\NotFoundException;
@@ -187,14 +191,15 @@ class Query implements \App\Service\Query
                 continue;
             }
             $val = urldecode((string)$val);
-            $key = urldecode((string)$key);
+            //键名在 setWhere() 里已经解过码；再解一次，规格名「大小+重量」里的 + 会变成空格
+            $key = (string)$key;
             if ($val === '') {
                 continue;
             }
 
-            $args = explode('-', $key);
+            $args = explode('-', $key, 3);
             $len = count($args);
-            if (!in_array($len, [2, 3], true)) {
+            if ($len < 2) {
                 continue;
             }
 
@@ -209,7 +214,8 @@ class Query implements \App\Service\Query
             if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $baseColumn)) {
                 continue;
             }
-            if ($len === 3 && !preg_match('/^[A-Za-z0-9_]+$/', $args[2])) {
+            //JSON 子键多半是站长自己取的规格名（「时长」「套餐-月付」「时长(天)」），与卡密导出同一口径，否则条件会被悄悄丢掉、列出全部。
+            if ($len === 3 && !preg_match('/^[A-Za-z0-9_]+$/', $args[2]) && !Sku::isValidKey($args[2])) {
                 continue;
             }
             $column = $len == 2 ? $baseColumn : "{$baseColumn}->{$args[2]}";
@@ -257,7 +263,9 @@ class Query implements \App\Service\Query
         $query = $query->distinct();
 
         if ($get->paginate) {
-            $paginate = $query->paginate($get->paginate[1], $get->columns, '', $get->paginate[0]);
+            $paginate = $get->knownTotal === null
+                ? $query->paginate($get->paginate[1], $get->columns, '', $get->paginate[0])
+                : $this->paginateWithTotal($query, $get->knownTotal, $get->paginate[1], $get->columns, $get->paginate[0]);
             if ($resultType === \App\Service\Query::RESULT_TYPE_ARRAY) {
                 $paginate = $paginate->toArray();
                 return ["list" => $paginate['data'], "total" => $paginate['total']];
@@ -271,6 +279,22 @@ class Query implements \App\Service\Query
             return ["list" => $data, "total" => count($data)];
         }
         return $result;
+    }
+
+    /**
+     * 与 Eloquent paginate() 相同，只是总数由调用方给出（见 {@see Get::$knownTotal}），不再单独 COUNT。
+     * @param mixed $query Eloquent Builder
+     */
+    private function paginateWithTotal(mixed $query, int $total, int $perPage, array $columns, int $page): LengthAwarePaginator
+    {
+        $items = $total > 0 ? $query->forPage($page, $perPage)->get($columns) : $query->getModel()->newCollection();
+        return Container::getInstance()->makeWith(LengthAwarePaginator::class, [
+            'items' => $items,
+            'total' => $total,
+            'perPage' => $perPage,
+            'currentPage' => $page,
+            'options' => ['path' => Paginator::resolveCurrentPath(), 'pageName' => ''],
+        ]);
     }
 
 
